@@ -113,13 +113,35 @@ export class FactoryDb {
     return this.db.prepare('select * from jobs where item_id = ? order by id').all(itemId) as unknown as JobRow[];
   }
 
-  recentEvents(limit = 50, jobId?: number): EventRow[] {
+  recentEvents(limit = 50, jobId?: number, kind?: string, item?: string): EventRow[] {
+    if (kind !== undefined) {
+      return this.db
+        .prepare(`select * from events where kind = ? ${item !== undefined ? "and json_extract(data, '$.item') = ?" : ''} order by id desc limit ?`)
+        .all(...((item !== undefined ? [kind, item, limit] : [kind, limit]) as (string | number)[])) as unknown as EventRow[];
+    }
     if (jobId !== undefined) {
       return this.db
         .prepare('select * from events where job_id = ? order by id desc limit ?')
         .all(jobId, limit) as unknown as EventRow[];
     }
     return this.db.prepare('select * from events order by id desc limit ?').all(limit) as unknown as EventRow[];
+  }
+
+  /** API-equivalent cost of every session (builders, proposers, examiners). */
+  sumSessionCost(): number {
+    const r = this.db.prepare("select coalesce(sum(json_extract(data, '$.cost_usd')), 0) as c from events where kind = 'agent_result'").get() as { c: number };
+    return Number(r.c);
+  }
+
+  countEvents(kind: string, sinceMs: number): number {
+    const r = this.db.prepare('select count(*) as n from events where kind = ? and ts >= ?').get(kind, sinceMs) as { n: number };
+    return Number(r.n);
+  }
+
+  /** Consistent copy of the database (for agents to read without touching the live file). */
+  snapshot(file: string): void {
+    if (/['\n]/.test(file)) throw new Error('bad snapshot path');
+    this.db.exec(`vacuum into '${file}'`);
   }
 
   getState(key: string): string | undefined {

@@ -42,6 +42,20 @@ export const config = {
   maxUtilization: num('FACTORY_MAX_UTILIZATION', 0.8),
   // Consecutive agent errors (API overloaded etc.) before the factory stops.
   maxConsecutiveErrors: 3,
+
+  // Self-written backlog: when nothing is pending, a proposer writes the next
+  // item from backlog/_charter.md and an examiner writes its hidden checks.
+  selfBacklog: env.FACTORY_SELF_BACKLOG !== '0',
+  charterFile: path.join(root, 'backlog', '_charter.md'),
+  maxProposalsPerDay: num('FACTORY_MAX_PROPOSALS_PER_DAY', 8),
+  // Stop proposing after this many factory-written items in a row end stuck or parked.
+  proposalHaltStreak: num('FACTORY_PROPOSAL_HALT_STREAK', 3),
+  plannerTimeoutMs: num('FACTORY_PLANNER_TIMEOUT_MIN', 20) * 60_000,
+
+  // Mutation testing of hidden checks: share of planted bugs they must catch
+  // before work on a factory-written item merges.
+  minKillRate: num('FACTORY_MIN_KILL_RATE', 0.7),
+  mutantsPerJob: num('FACTORY_MUTANTS', 30),
 };
 
 // Overage ("extra usage") states that mean the account cannot be billed beyond the plan.

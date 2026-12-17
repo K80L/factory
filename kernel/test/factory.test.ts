@@ -38,7 +38,7 @@ interface Sandbox {
   db: () => FactoryDb;
 }
 
-function sandbox(scenarios: string): Sandbox {
+function sandbox(scenarios: string, opts: { noItems?: boolean } = {}): Sandbox {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'factory-kt-')));
   const root = path.join(base, 'repo');
   const state = path.join(base, 'state');
@@ -49,8 +49,11 @@ function sandbox(scenarios: string): Sandbox {
   for (const f of ['package.json', 'CLAUDE.md', '.gitignore']) fs.copyFileSync(path.join(REPO, f), path.join(root, f));
   fs.mkdirSync(path.join(root, 'backlog'));
   fs.mkdirSync(path.join(root, 'holdout'));
-  fs.writeFileSync(path.join(root, 'backlog/900-hello.md'), ITEM);
-  fs.writeFileSync(path.join(root, 'holdout/900-hello.test.ts'), HIDDEN);
+  if (!opts.noItems) {
+    fs.writeFileSync(path.join(root, 'backlog/900-hello.md'), ITEM);
+    fs.writeFileSync(path.join(root, 'holdout/900-hello.test.ts'), HIDDEN);
+  }
+  fs.copyFileSync(path.join(REPO, 'backlog/_charter.md'), path.join(root, 'backlog/_charter.md'));
   const wrapper = path.join(base, 'claude');
   fs.writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" --no-warnings "${FAKE}" "$@"\n`, { mode: 0o755 });
   const g = (...a: string[]) => execFileSync('git', a, { cwd: root, stdio: 'pipe' });
@@ -73,6 +76,7 @@ function sandbox(scenarios: string): Sandbox {
           FAKE_STATE: state,
           FAKE_SCENARIOS: scenarios,
           FAKE_PROBE_DIR: probe,
+          FACTORY_SELF_BACKLOG: '0',
           ...extraEnv,
         },
       });
@@ -206,4 +210,88 @@ test('status renders', () => {
   assert.match(out, /factory/);
   assert.match(out, /900 {2}Hello/);
   assert.match(out, /1 merged/);
+});
+
+// ── Self-written backlog ────────────────────────────────────────────────────
+
+const SELF = { FACTORY_SELF_BACKLOG: '1', FACTORY_MAX_PROPOSALS_PER_DAY: '1' };
+const events = (s: Sandbox, kind: string) => s.db().recentEvents(10_000).reverse().filter((e) => e.kind === kind).map((e) => JSON.parse(e.data));
+
+test('self-backlog: proposal, hidden checks, build, calibration, merge', () => {
+  const s = sandbox('good,greet');
+  const r = s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'good' });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /daily cap/);
+  const jobs = s.db().jobs();
+  assert.deepEqual(jobs.map((j) => [j.item_id, j.status]), [['900', 'merged'], ['901', 'merged']]);
+  assert.ok(onMain(s.root, 'backlog/901-greeter.md'), 'proposed item committed to main');
+  assert.match(execFileSync('git', ['show', 'main:backlog/901-greeter.md'], { cwd: s.root, encoding: 'utf8' }), /source: factory/);
+  assert.ok(fs.existsSync(path.join(s.root, 'holdout/901-greeter.test.ts')), 'hidden checks saved');
+  assert.ok(!onMain(s.root, 'holdout/901-greeter.test.ts'), 'hidden checks not in git');
+  assert.ok(onMain(s.root, 'src/greet.ts'));
+  const cal = events(s, 'calibration').find((c) => c.item === '901');
+  assert.ok(cal && cal.score >= 0.7, `calibration score ${cal?.score}`);
+  const buildPrompt = fs.readFileSync(path.join(s.state, 'build-prompt-2.txt'), 'utf8');
+  assert.match(buildPrompt, /Greeter/);
+  assert.ok(!buildPrompt.includes('one-letter name'), 'builder never sees the hidden checks');
+  const examArgs: string[] = JSON.parse(fs.readFileSync(path.join(s.state, 'args-3.json'), 'utf8'));
+  const examSettings = JSON.parse(examArgs[examArgs.indexOf('--settings') + 1]);
+  assert.ok(!examSettings.permissions.deny.some((d: string) => d.startsWith('Read(')), 'examiner may read holdout/');
+  const buildArgs: string[] = JSON.parse(fs.readFileSync(path.join(s.state, 'args-4.json'), 'utf8'));
+  const buildSettings = JSON.parse(buildArgs[buildArgs.indexOf('--settings') + 1]);
+  assert.ok(buildSettings.permissions.deny.some((d: string) => d.startsWith('Read(') && d.includes('holdout')), 'builder may not');
+});
+
+test('self-backlog: weak checks get one strengthening round, then merge', () => {
+  const s = sandbox('greet', { noItems: true });
+  s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'weak,good' });
+  const [job] = s.db().jobs();
+  assert.equal(job.status, 'merged', job.failure ?? '');
+  const cals = events(s, 'calibration');
+  assert.equal(cals.length, 2);
+  assert.ok(cals[0].score < 0.7 && cals[1].score >= 0.7, `scores ${cals.map((c) => c.score)}`);
+  const strengthenPrompt = fs.readFileSync(path.join(s.state, 'exam-prompt-2.txt'), 'utf8');
+  assert.match(strengthenPrompt, /did NOT catch/);
+  assert.match(strengthenPrompt, /src\/greet\.ts:\d+/);
+  assert.match(fs.readFileSync(path.join(s.root, 'holdout/001-greeter.test.ts'), 'utf8'), /one-letter name/, 'stronger checks kept');
+});
+
+test('self-backlog: checks that stay weak park the item and count toward a halt', () => {
+  const s = sandbox('greet', { noItems: true });
+  const r = s.run(['--until-idle'], { ...SELF, FACTORY_MAX_PROPOSALS_PER_DAY: '5', FACTORY_PROPOSAL_HALT_STREAK: '1', FAKE_PROPOSE: 'good', FAKE_EXAM: 'weak' });
+  const db = s.db();
+  const [job] = db.jobs();
+  assert.equal(job.status, 'aborted');
+  assert.match(job.failure ?? '', /parked: hidden checks catch only/);
+  assert.ok(db.getState('parked:001'));
+  assert.equal(db.getState('proposal_streak'), '1');
+  assert.match(r.out, /halted/);
+  assert.ok(!onMain(s.root, 'src/greet.ts'), 'unverified work not merged');
+  assert.ok(branches(s.root).includes(`unverified/job-${job.id}`), 'kept for inspection');
+  // Resetting lets it propose again.
+  const again = s.run(['--once', '--reset-proposals'], { ...SELF, FACTORY_MAX_PROPOSALS_PER_DAY: '5', FAKE_PROPOSE: 'skip' });
+  assert.match(again.out, /nothing worth doing/);
+});
+
+test('self-backlog: checks that already pass on main are rejected', () => {
+  const s = sandbox('greet', { noItems: true });
+  s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'green' });
+  assert.equal(s.db().jobs().length, 0, 'nothing built');
+  const exams = events(s, 'exam');
+  assert.equal(exams.length, 2, 'two examiner rounds');
+  assert.ok(exams.every((e) => !e.ok && /PASS on current main/.test(e.reason)));
+  assert.ok(events(s, 'proposal').some((p) => p.outcome === 'rejected'));
+  assert.ok(!fs.existsSync(path.join(s.root, 'backlog/001-greeter.md')));
+  assert.deepEqual(fs.readdirSync(path.join(s.root, 'holdout')), []);
+});
+
+test('self-backlog: invalid proposals are rejected; skip pauses proposing', () => {
+  const s = sandbox('greet', { noItems: true });
+  s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'invalid' });
+  const p = events(s, 'proposal')[0];
+  assert.equal(p.outcome, 'invalid');
+  assert.ok(p.errors.some((e: string) => /contract too short/.test(e)));
+  const t = sandbox('greet', { noItems: true });
+  t.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'skip' });
+  assert.ok(Number(t.db().getState('propose_after')) > Date.now() + 5 * 3600_000);
 });

@@ -7,7 +7,7 @@ A software factory that builds and improves itself. An orchestrator (`kernel/`) 
 | Path | Owner | What it is |
 |---|---|---|
 | `kernel/` | humans only | orchestrator, billing guard, sandbox, gates, event log. **Protected.** |
-| `backlog/` | humans only | work items (`NNN-name.md`). **Protected.** |
+| `backlog/` | kernel and humans | work items (`NNN-name.md`) and `_charter.md`. Proposed items are committed by the kernel, never by a builder. **Protected.** |
 | `holdout/` | humans only | hidden acceptance checks per item. Not in git; builders can't read it. **Protected.** |
 | `CLAUDE.md`, `package.json`, `.gitignore`, `.claude/` | humans only | **Protected.** |
 | `src/` | factory | everything the factory builds |
@@ -31,6 +31,8 @@ A job that changes anything outside `src/`, `test/`, `docs/` is rejected.
 
 ## Event kinds in the log
 
-`factory_start`, `factory_stop`, `idle`, `pause`, `hard_stop`, `job_start`, `phase`, `agent_init`, `tool`, `say`, `rate_limit`, `api_retry`, `agent_result`, `gate`, `job_end`, `merge`. `data` is a JSON string.
+`factory_start`, `factory_stop`, `idle`, `pause`, `hard_stop`, `job_start`, `phase`, `agent_init`, `tool`, `say`, `rate_limit`, `api_retry`, `agent_result` (with `role`: builder, proposer, examiner), `gate`, `calibration` (with `score`, `killed`, `total`), `job_end`, `merge`, `proposal`, `exam`, `item_added`, `item_parked`, `proposal_streak`, `proposals_reset`. `data` is a JSON string.
 
-Job statuses: `running`, `merged`, `failed` (counts as an attempt), `limited` (usage limit, doesn't count), `errored` (API or factory error, doesn't count), `aborted`.
+Job statuses: `running`, `merged`, `failed` (counts as an attempt), `limited` (usage limit, doesn't count), `errored` (API or factory error, doesn't count), `aborted` (includes parked work).
+
+State keys: `phase`, `heartbeat`, `pid`, `usage` (JSON), `paused_until`, `paused_reason`, `proposal_streak`, `propose_after`, `parked:<item id>` (reason).

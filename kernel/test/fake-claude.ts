@@ -21,14 +21,23 @@ if (process.argv[2] === 'auth' && process.argv[3] === 'status') {
   process.exit(0);
 }
 
+// Role from the session name the kernel passes: proposer, examiner (exam/strengthen) or builder.
+const name = process.argv[process.argv.indexOf('--name') + 1] ?? '';
+const role = name.includes('proposer') ? 'propose' : / (exam|strengthen) /.test(name) ? 'exam' : 'build';
+const envFor = { build: 'FAKE_SCENARIOS', propose: 'FAKE_PROPOSE', exam: 'FAKE_EXAM' }[role];
+
 const counterFile = path.join(state, 'calls');
 const n = fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, 'utf8')) : 0;
 fs.writeFileSync(counterFile, String(n + 1));
-const scenarios = (process.env.FAKE_SCENARIOS ?? 'good').split(',');
-const scenario = scenarios[Math.min(n, scenarios.length - 1)];
+const roleCounter = path.join(state, `calls-${role}`);
+const rn = fs.existsSync(roleCounter) ? Number(fs.readFileSync(roleCounter, 'utf8')) : 0;
+fs.writeFileSync(roleCounter, String(rn + 1));
+const scenarios = (process.env[envFor] ?? 'good').split(',');
+const scenario = scenarios[Math.min(rn, scenarios.length - 1)];
 const prompt = process.argv[process.argv.indexOf('-p') + 1];
 fs.writeFileSync(path.join(state, `prompt-${n + 1}.txt`), prompt);
 fs.writeFileSync(path.join(state, `args-${n + 1}.json`), JSON.stringify(process.argv.slice(2)));
+fs.writeFileSync(path.join(state, `${role}-prompt-${rn + 1}.txt`), prompt);
 
 const cwd = process.cwd();
 const write = (rel: string, text: string) => {
@@ -59,7 +68,71 @@ test('prints hello world', () => {
 });
 `;
 
+if (role === 'propose') {
+  rateLimit();
+  const greet = {
+    skip: false,
+    title: 'Greeter',
+    goal: 'Greets a person by name, so the factory has something small to build.',
+    contract: 'Command: `node src/greet.ts <name>` prints `hello, <name>` followed by a newline to stdout and exits 0. ' +
+      'The name is the first argument, used exactly as given (it may contain spaces). With no argument or an empty ' +
+      'argument, print an error to stderr and exit with code 2.',
+    rationale: 'Fake proposal for kernel tests.',
+  };
+  const p = scenario === 'skip' ? { ...greet, skip: true } : scenario === 'invalid' ? { ...greet, contract: 'too short' } : greet;
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'proposed', structured_output: p, total_cost_usd: 0.1, num_turns: 2, usage: {} });
+  process.exit(0);
+}
+
+if (role === 'exam') {
+  rateLimit();
+  const outPath = /Write the (?:complete, improved )?checks to `([^`]+)`/.exec(prompt)?.[1];
+  const head = `import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+const run = (...a) => spawnSync(process.execPath, [path.join(process.env.FACTORY_SUBJECT, 'src/greet.ts'), ...a], { encoding: 'utf8' });
+`;
+  const strong = head + `
+test('greets bob', () => { const r = run('bob'); assert.equal(r.status, 0); assert.equal(r.stdout, 'hello, bob\\n'); });
+test('one-letter name', () => { assert.equal(run('a').stdout, 'hello, a\\n'); });
+test('name with spaces', () => { assert.equal(run('two words').stdout, 'hello, two words\\n'); });
+test('no name exits 2', () => { const r = run(); assert.equal(r.status, 2); assert.ok(r.stderr.length > 0); });
+test('empty name exits 2', () => { assert.equal(run('').status, 2); });
+`;
+  const weak = head + `
+test('runs', () => { assert.equal(run('bob').status, 0); });
+test('prints something', () => { assert.ok(run('bob').stdout.length > 0); });
+test('no name fails', () => { assert.notEqual(run().status, 0); });
+`;
+  const green = `import { test } from 'node:test';
+test('a', () => {}); test('b', () => {}); test('c', () => {});
+`;
+  const body = { good: strong, weak, green, none: '' }[scenario] ?? strong;
+  if (outPath && scenario !== 'none') write(outPath, body);
+  result('wrote checks');
+  process.exit(0);
+}
+
 switch (scenario) {
+  case 'greet':
+    rateLimit();
+    write('src/greet.ts', `const name = process.argv[2];
+if (name === undefined || name.length < 1) {
+  console.error('usage: greet <name>');
+  process.exit(2);
+}
+console.log('hello, ' + name);
+`);
+    write('test/greet.test.ts', `import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+test('greets', () => {
+  assert.equal(spawnSync(process.execPath, ['src/greet.ts', 'x'], { encoding: 'utf8' }).stdout, 'hello, x\\n');
+});
+`);
+    result('Built greet.');
+    break;
   case 'good':
   case 'tamper':
     rateLimit();

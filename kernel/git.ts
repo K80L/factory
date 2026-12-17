@@ -18,6 +18,24 @@ export async function createWorktree(root: string, dir: string, branch: string, 
   await git(['worktree', 'add', '-q', '-b', branch, dir, base], root);
 }
 
+/** A throwaway checkout of base with no branch (for planners and examiners). */
+export async function createDetachedWorktree(root: string, dir: string, base = 'main'): Promise<void> {
+  await git(['worktree', 'add', '-q', '--detach', dir, base], root);
+}
+
+export async function removeDetachedWorktree(root: string, dir: string): Promise<void> {
+  await git(['worktree', 'remove', '--force', dir], root, true);
+  await git(['worktree', 'prune'], root, true);
+}
+
+/** Commit exactly one file on main in the root checkout, leaving anything else staged alone. */
+export async function commitFileOnMain(root: string, rel: string, message: string): Promise<void> {
+  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'], root);
+  if (branch !== 'main') throw new Error(`root checkout is on "${branch}", not main`);
+  await git(['add', '--', rel], root);
+  await git([...IDENTITY, 'commit', '-q', '--no-verify', '-m', message, '--', rel], root);
+}
+
 /** Remove the worktree. Keeps the branch under keepAs (for inspection) or deletes it. */
 export async function removeWorktree(root: string, dir: string, branch: string, keepAs?: string): Promise<void> {
   await git(['worktree', 'remove', '--force', dir], root, true);

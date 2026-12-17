@@ -72,11 +72,21 @@ export interface AgentResult {
   inputTokens: number;
   outputTokens: number;
   rateLimit?: RateLimitInfo;
+  structured?: unknown; // --json-schema output, when requested
 }
 
 export type Emit = (kind: string, data: unknown) => void;
 
-function settingsFor(): object {
+export interface RoleOptions {
+  /** Let this session read holdout/ (examiners may; builders never). */
+  readHoldout?: boolean;
+  /** Extra absolute paths this session may not edit. */
+  denyEdit?: string[];
+}
+
+function settingsFor(role: RoleOptions = {}): object {
+  const deny = [`Edit(/${config.root}/**)`, 'WebFetch', 'WebSearch', ...(role.denyEdit ?? []).map((p) => `Edit(/${p}/**)`)];
+  if (!role.readHoldout) deny.unshift(`Read(/${config.holdoutDir}/**)`);
   return {
     sandbox: {
       enabled: true,
@@ -84,11 +94,9 @@ function settingsFor(): object {
       autoAllowBashIfSandboxed: true,
       allowUnsandboxedCommands: false,
       network: { strictAllowlist: true, allowedDomains: [] },
-      credentials: { files: [{ path: config.holdoutDir, mode: 'deny' }] },
+      ...(role.readHoldout ? {} : { credentials: { files: [{ path: config.holdoutDir, mode: 'deny' }] } }),
     },
-    permissions: {
-      deny: [`Read(/${config.holdoutDir}/**)`, `Edit(/${config.root}/**)`, 'WebFetch', 'WebSearch'],
-    },
+    permissions: { deny },
   };
 }
 
@@ -104,6 +112,11 @@ export async function runAgent(opts: {
   name: string;
   emit: Emit;
   timeoutMs?: number;
+  role?: RoleOptions;
+  /** Built-in tools to offer, e.g. "Read,Grep,Glob,Bash". Default: all. */
+  tools?: string;
+  /** Ask for structured output matching this JSON Schema. */
+  jsonSchema?: object;
 }): Promise<AgentResult> {
   const { emit } = opts;
   const res: AgentResult = { outcome: 'error', text: '', costUsd: 0, turns: 0, inputTokens: 0, outputTokens: 0 };
@@ -118,12 +131,14 @@ export async function runAgent(opts: {
     '--permission-mode', 'acceptEdits',
     '--permission-prompts', 'none',
     '--setting-sources', 'project',
-    '--settings', JSON.stringify(settingsFor()),
+    '--settings', JSON.stringify(settingsFor(opts.role)),
     '--strict-mcp-config',
     '--disallowedTools', 'WebFetch,WebSearch',
     '--name', opts.name,
   ];
   if (config.model) args.push('--model', config.model);
+  if (opts.tools) args.push('--tools', opts.tools);
+  if (opts.jsonSchema) args.push('--json-schema', JSON.stringify(opts.jsonSchema));
 
   const onLine = (line: string): boolean | void => {
     let ev: Record<string, any>;
@@ -197,6 +212,7 @@ export async function runAgent(opts: {
     res.inputTokens =
       Number(u.input_tokens ?? 0) + Number(u.cache_read_input_tokens ?? 0) + Number(u.cache_creation_input_tokens ?? 0);
     res.outputTokens = Number(u.output_tokens ?? 0);
+    res.structured = result.structured_output;
   }
 
   if (billing) return { ...res, outcome: 'billing', reason: billing };

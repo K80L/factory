@@ -3,10 +3,14 @@
 An unattended software factory that builds and improves itself, one backlog item at a time, on a Claude subscription.
 
 ```
-backlog/NNN.md ─► builder session ─► commit ─► gates ─► rebase ─► gates ─► fast-forward main
-                  (own worktree,             scope: only src/ test/ docs/ changed
-                   sandboxed, no network)    tests: repo tests pass (jailed)
-                                             holdout: hidden checks pass (jailed)
+backlog empty? ─► proposer ─► examiner ─► red check ─► backlog/NNN.md + holdout/NNN.test.ts
+                  (charter)   (hidden     (checks must
+                               checks)     FAIL on main)
+
+backlog/NNN.md ─► builder ─► commit ─► gates ─► calibrate ─► rebase ─► gates ─► fast-forward main
+                  (own worktree,       scope    plant bugs in the build;
+                   sandboxed,          tests    checks must catch 70%
+                   no network)         holdout  (factory items only)
 ```
 
 ## Run it
@@ -29,12 +33,32 @@ A hard stop (billing guard, repeated errors, `npm run stop`) leaves `.factory/ST
 
 `holdout/` is git-ignored on purpose, so builders can't read it from history. Back it up yourself.
 
+## Self-written backlog
+
+When nothing is pending, the factory writes its own next item:
+
+1. A **proposer** session reads `backlog/_charter.md` (yours: edit it to steer the factory), the repo, and a snapshot of the event log, and proposes one item with an exact contract.
+2. An **examiner** session writes hidden checks for it from the item text alone. It never sees builder code for that item.
+3. A **red check**: the checks must load, have at least 3 cases, and FAIL on current `main`. Checks that already pass test nothing. The examiner gets two tries, then the proposal is dropped.
+4. The item is committed to `backlog/` (with `source: factory`) and the checks go to `holdout/`.
+
+After a build passes the gates, **calibration** plants up to 30 small bugs in the builder's code (flipped operators, off-by-one numbers, changed strings) and reruns the hidden checks on each. The share caught is the checks' score. It's recorded for every item; for factory-written items it must reach 70% (`FACTORY_MIN_KILL_RATE`) before merging. Below that, the examiner gets one round to strengthen the checks, with the uncaught bugs listed. If they're still weak, the item is **parked** and the work kept on an `unverified/job-N` branch.
+
+Guards on the loop itself:
+- At most 8 proposals a day (`FACTORY_MAX_PROPOSALS_PER_DAY`).
+- After 3 factory-written items in a row end stuck or parked, proposing halts. Restart it with `npm run factory -- --reset-proposals`.
+- If the proposer finds nothing worth doing, it waits 6 hours.
+- Turn it off with `FACTORY_SELF_BACKLOG=0`.
+
+To retry a parked item, delete its `parked:<id>` key: `sqlite3 .factory/factory.db "delete from state where key='parked:003'"`.
+
 ## What keeps it honest
 
 | Risk | Guard |
 |---|---|
 | Builder grades its own work | All gates are deterministic and live in `kernel/` and `holdout/`, which builders can't change (a job that touches them is rejected) or read (sandbox and permission rules deny it). |
-| Tests that test nothing | Hidden checks the builder never sees exercise the contract. |
+| Tests that test nothing | Hidden checks the builder never sees exercise the contract. They must fail on main before the build, and catch planted bugs after it. |
+| Factory grading its own homework | Different sessions propose, examine and build. The examiner never sees the code it judges until it's asked to strengthen. The score comes from mechanical bug planting, not from a model. |
 | Builder code doing damage | Sessions run with Claude Code's Bash sandbox, no network, edits denied outside the worktree. Gates run builder code under `sandbox-exec`: writes only inside the worktree, localhost only. |
 | Broken main | Work merges only by fast-forward after the gates pass again on top of the latest main. |
 | Silent stalls | Every step goes to `.factory/factory.db`; `npm run watch` shows it live. |
@@ -59,5 +83,9 @@ A hard stop (billing guard, repeated errors, `npm run stop`) leaves `.factory/ST
 | `FACTORY_MAX_ATTEMPTS` | `3` | failed attempts before an item is `stuck` |
 | `FACTORY_SESSION_TIMEOUT_MIN` | `45` | kill a builder session after this long |
 | `FACTORY_WORK_DIR` | `~/.factory/work/<repo>` | where job worktrees go |
+| `FACTORY_SELF_BACKLOG` | `1` | `0` turns off proposing |
+| `FACTORY_MIN_KILL_RATE` | `0.7` | share of planted bugs factory-written checks must catch |
+| `FACTORY_MUTANTS` | `30` | planted bugs per calibration |
+| `FACTORY_MAX_PROPOSALS_PER_DAY` | `8` | proposal cap |
 
 Requires macOS (for `sandbox-exec`) and Node 24.

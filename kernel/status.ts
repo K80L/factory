@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { config } from './config.ts';
 import { FactoryDb, type EventRow, type JobRow } from './db.ts';
 import { itemStatus, loadBacklog } from './backlog.ts';
+import { shouldPropose } from './selfbacklog.ts';
 
 const args = process.argv.slice(2);
 const WATCH = args.includes('--watch');
@@ -46,7 +47,17 @@ function describe(e: EventRow): string {
       return color(`end: ${d.status}`) + (d.failure ? ' ' + c.dim(String(d.failure).split('\n')[0].slice(0, 90)) : '');
     }
     case 'agent_init': return `session ${c.dim(String(d.session).slice(0, 8))} model ${d.model} billing ${d.apiKeySource === 'none' ? c.ok('subscription') : c.bad(d.apiKeySource)}`;
-    case 'agent_result': return `session ${d.outcome} · ${d.turns} turns · ~$${Number(d.cost_usd ?? 0).toFixed(2)} API-equivalent`;
+    case 'agent_result': return `${d.role ?? 'builder'} session ${d.outcome} · ${d.turns} turns · ~$${Number(d.cost_usd ?? 0).toFixed(2)} API-equivalent`;
+    case 'calibration': {
+      const pct = Math.round(Number(d.score) * 100);
+      const txt = `checks caught ${d.killed}/${d.total} planted bugs (${pct}%)`;
+      return pct >= config.minKillRate * 100 ? c.ok(txt) : c.warn(txt);
+    }
+    case 'proposal': return d.outcome === 'proposed' ? c.bold(`proposed ${d.id} "${d.title}"`) : c.warn(`proposal ${d.outcome}${d.title ? ` "${d.title}"` : ''}${d.errors ? ': ' + d.errors.join('; ') : d.reason ? ': ' + d.reason : ''}`);
+    case 'exam': return `examiner round ${d.round}: ${d.ok ? c.ok(`checks accepted (${d.tests} tests, ${d.fail} failing on main)`) : c.warn(String(d.reason).split('\n')[0].slice(0, 90))}`;
+    case 'item_added': return c.ok(`added backlog ${d.id} "${d.title}"`);
+    case 'item_parked': return c.warn(`parked item ${d.item}: ${d.reason}`);
+    case 'proposal_streak': return c.warn(`factory item ${d.item} ended ${d.status} (${d.streak} in a row)`);
     case 'rate_limit': return c.dim(`usage ${Object.entries(d.unifiedWindows ?? {}).map(([k, w]: [string, any]) => `${k} ${Math.round((w.utilization ?? 0) * 100)}%`).join(' ')}`);
     case 'pause': return c.warn(`paused until ${clock(d.until)}: ${d.reason}`);
     case 'hard_stop': return c.bad(`HARD STOP: ${d.reason}`);
@@ -110,13 +121,18 @@ function render(): string {
     for (const it of items) {
       const st = itemStatus(db, it, config.maxAttempts);
       counts[st] = (counts[st] ?? 0) + 1;
-      const mark = { done: c.ok('✓'), running: c.warn('●'), pending: '○', stuck: c.bad('✗'), blocked: c.dim('–') }[st];
+      const mark = { done: c.ok('✓'), running: c.warn('●'), pending: '○', stuck: c.bad('✗'), blocked: c.dim('–'), parked: c.warn('◌') }[st];
       const tries = db.jobsForItem(it.id).filter((j) => j.status === 'failed').length;
-      out.push(`  ${mark} ${it.id}  ${it.title}  ${c.dim(st + (tries ? ` · ${tries} failed` : '') + (st === 'blocked' ? ' · no hidden checks in holdout/' : ''))}`);
+      const score = db.recentEvents(1, undefined, 'calibration', it.id)[0];
+      const pct = score ? ` · checks ${Math.round(JSON.parse(score.data).score * 100)}%` : '';
+      out.push(`  ${mark} ${it.id}  ${it.title}  ${c.dim(st + (it.source === 'factory' ? ' · by factory' : '') + (tries ? ` · ${tries} failed` : '') + pct + (st === 'blocked' ? ' · no hidden checks in holdout/' : ''))}`);
     }
+    const can = shouldPropose(db);
+    const streak = Number(db.getState('proposal_streak') ?? 0);
+    out.push(`  ${c.dim('proposals:')} ${can.ok ? c.ok('on') : c.warn(can.reason)}${streak ? c.dim(` · ${streak} factory item(s) in a row stuck or parked`) : ''}`);
 
     const merged = jobs.filter((j) => j.status === 'merged').length;
-    const cost = jobs.reduce((s, j) => s + (j.cost_usd ?? 0), 0);
+    const cost = db.sumSessionCost();
     out.push(
       '',
       `${c.bold('totals')}   ${jobs.length} jobs · ${c.ok(`${merged} merged`)} · ${jobs.filter((j) => j.status === 'failed').length} failed · ${jobs.filter((j) => ['limited', 'errored', 'aborted'].includes(j.status)).length} interrupted · ~$${cost.toFixed(2)} API-equivalent ${c.dim('(covered by subscription)')}`,

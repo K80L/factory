@@ -20,10 +20,11 @@ export interface BacklogItem {
   slug: string;
   file: string;
   body: string;
+  source: 'human' | 'factory';
   holdout: string[]; // absolute paths of hidden checks
 }
 
-export type ItemStatus = 'pending' | 'running' | 'done' | 'stuck' | 'blocked';
+export type ItemStatus = 'pending' | 'running' | 'done' | 'stuck' | 'blocked' | 'parked';
 
 export function parseItem(file: string, text: string): BacklogItem {
   const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
@@ -42,6 +43,7 @@ export function parseItem(file: string, text: string): BacklogItem {
     slug: base.replace(/^\d+-/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase() || meta.id,
     file,
     body: m[2].trim(),
+    source: meta.source === 'factory' ? 'factory' : 'human',
     holdout: [],
   };
 }
@@ -66,9 +68,15 @@ export function itemStatus(db: FactoryDb, item: BacklogItem, maxAttempts: number
   const jobs = db.jobsForItem(item.id);
   if (jobs.some((j) => j.status === 'merged')) return 'done';
   if (jobs.some((j) => j.status === 'running')) return 'running';
+  if (db.getState(`parked:${item.id}`)) return 'parked';
   if (jobs.filter((j) => j.status === 'failed').length >= maxAttempts) return 'stuck';
   if (!item.holdout.length) return 'blocked';
   return 'pending';
+}
+
+export function nextItemId(items: BacklogItem[]): string {
+  const max = items.reduce((m, i) => (/^\d+$/.test(i.id) ? Math.max(m, Number(i.id)) : m), 0);
+  return String(max + 1).padStart(3, '0');
 }
 
 export function pickNext(db: FactoryDb, items: BacklogItem[], maxAttempts: number): BacklogItem | undefined {

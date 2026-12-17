@@ -85,34 +85,58 @@ function redactHoldout(out: string, hidden: string): string {
     .join('\n');
 }
 
-export async function holdoutGate(dir: string, item: BacklogItem): Promise<GateResult> {
-  const t = Date.now();
-  if (!item.holdout.length) return { gate: 'holdout', ok: false, detail: 'item has no hidden checks', ms: 0 };
+export interface HoldoutRun {
+  ok: boolean;
+  tests: number;
+  pass: number;
+  fail: number;
+  timedOut: boolean;
+  detail: string; // redacted: no hidden source locations
+}
+
+/** Run hidden checks (copied to a scratch dir) against the code in `subject`, jailed. */
+export async function runHoldout(subject: string, files: string[], timeoutMs = config.gateTimeoutMs): Promise<HoldoutRun> {
   const scratch = makeScratch();
   const hidden = path.join(scratch, 'hidden');
+  const tap = path.join(scratch, 'result.tap');
   try {
     fs.mkdirSync(hidden);
-    const copies = item.holdout.map((f) => {
+    const copies = files.map((f) => {
       const dest = path.join(hidden, path.basename(f));
       fs.copyFileSync(f, dest);
       return dest;
     });
-    const r = await runJailed(process.execPath, ['--test', '--test-reporter=spec', ...copies], {
-      work: dir,
-      scratch,
-      timeoutMs: config.gateTimeoutMs,
-      env: { FACTORY_SUBJECT: fs.realpathSync(dir), FACTORY_KERNEL: config.kernelDir },
-    });
+    const r = await runJailed(
+      process.execPath,
+      ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`, ...copies],
+      {
+        work: subject,
+        scratch,
+        timeoutMs,
+        env: { FACTORY_SUBJECT: fs.realpathSync(subject), FACTORY_KERNEL: config.kernelDir },
+      },
+    );
+    const tapText = fs.existsSync(tap) ? fs.readFileSync(tap, 'utf8') : '';
+    const count = (k: string) => Number(new RegExp(`^# ${k} (\\d+)`, 'm').exec(tapText)?.[1] ?? 0);
     const out = redactHoldout((r.stdout + '\n' + r.stderr).trim(), hidden);
     return {
-      gate: 'holdout',
       ok: r.code === 0 && !r.timedOut,
+      tests: count('tests'),
+      pass: count('pass'),
+      fail: count('fail'),
+      timedOut: r.timedOut,
       detail: r.timedOut ? 'hidden checks timed out' : tail(out, 3000),
-      ms: Date.now() - t,
     };
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+export async function holdoutGate(dir: string, item: BacklogItem): Promise<GateResult> {
+  const t = Date.now();
+  if (!item.holdout.length) return { gate: 'holdout', ok: false, detail: 'item has no hidden checks', ms: 0 };
+  const r = await runHoldout(dir, item.holdout);
+  return { gate: 'holdout', ok: r.ok, detail: r.detail, ms: Date.now() - t };
 }
 
 export async function runGates(dir: string, item: BacklogItem, onGate: (g: GateResult) => void): Promise<GateResult[]> {

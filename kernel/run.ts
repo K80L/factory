@@ -1,22 +1,27 @@
 // The factory loop. One job at a time:
-//   pick item → worktree → builder session → commit → gates → rebase → gates → merge
+//   pick item → worktree → builder session → commit → gates → calibrate → rebase → gates → merge
+// and when nothing is pending: propose an item → write its hidden checks (selfbacklog.ts)
 //
-//   node kernel/run.ts              run until stopped (touch .factory/STOP to stop)
-//   node kernel/run.ts --once       run at most one job, then exit
-//   node kernel/run.ts --until-idle exit when nothing is left to do
+//   node kernel/run.ts                    run until stopped (touch .factory/STOP to stop)
+//   node kernel/run.ts --once             run at most one job or proposal, then exit
+//   node kernel/run.ts --until-idle       exit when nothing is left to do
+//   node kernel/run.ts --reset-proposals  resume proposing after a halt
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
 import { FactoryDb } from './db.ts';
-import { loadBacklog, pickNext, type BacklogItem } from './backlog.ts';
-import { authGuard, runAgent, type RateLimitInfo } from './agent.ts';
-import { runGates, type GateResult } from './gates.ts';
+import { itemStatus, loadBacklog, pickNext, type BacklogItem } from './backlog.ts';
+import { authGuard, runAgent, type AgentResult, type RateLimitInfo } from './agent.ts';
+import { holdoutGate, runGates, type GateResult } from './gates.ts';
+import { calibrate, type Calibration } from './calibrate.ts';
+import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, type Ctx, type SessionVerdict } from './selfbacklog.ts';
 import { builderPrompt } from './prompts.ts';
 import { commitAll, createWorktree, fastForwardMain, git, headSha, rebaseOnto, removeWorktree } from './git.ts';
 
 const argv = new Set(process.argv.slice(2));
 const ONCE = argv.has('--once');
 const UNTIL_IDLE = argv.has('--until-idle');
+const RESET_PROPOSALS = argv.has('--reset-proposals');
 
 type JobOutcome = 'merged' | 'failed' | 'limited' | 'errored' | 'billing' | 'aborted';
 
@@ -108,6 +113,56 @@ class Factory {
     log(`STOPPED: ${reason}`);
   }
 
+  /** Bookkeeping and billing/usage policy for proposer and examiner sessions. */
+  afterSession(role: string, r: AgentResult, jobId: number | null): SessionVerdict {
+    this.db.event('agent_result', { role, outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, turns: r.turns, model: r.model }, jobId);
+    this.applyHeadroom(r.rateLimit);
+    if (r.outcome === 'billing') {
+      this.hardStop(`billing guard: ${r.reason}`);
+      return 'billing';
+    }
+    if (r.outcome === 'usage_limit') {
+      this.pause(r.resetsAt && r.resetsAt > Date.now() ? r.resetsAt + 60_000 : Date.now() + config.limitFallbackWaitMs, 'usage limit reached');
+      return 'limited';
+    }
+    if (r.outcome !== 'done') log(`${role} session ${r.outcome}: ${r.reason ?? ''}`);
+    return r.outcome === 'done' ? 'ok' : 'error';
+  }
+
+  ctx(): Ctx {
+    return {
+      db: this.db,
+      log,
+      afterSession: (role, r, jobId) => this.afterSession(role, r, jobId),
+      billingStop: (reason) => this.hardStop(reason),
+    };
+  }
+
+  /** Plant bugs in the build and count how many the hidden checks catch. */
+  async measure(item: BacklogItem, dir: string, jobId: number): Promise<Calibration> {
+    const cal = await calibrate(dir, item.holdout, { max: config.mutantsPerJob, seed: jobId });
+    this.db.event(
+      'calibration',
+      { item: item.id, source: item.source, score: cal.score, killed: cal.killed, total: cal.total, baselineOk: cal.baselineOk, ms: cal.ms, survivors: cal.survivors.slice(0, 15) },
+      jobId,
+    );
+    log(`  calibration: hidden checks caught ${cal.killed}/${cal.total} planted bugs (${Math.round(cal.score * 100)}%)`);
+    return cal;
+  }
+
+  /** Count factory-written items that end stuck or parked; reset on a merge. */
+  updateStreak(item: BacklogItem): void {
+    if (item.source !== 'factory') return;
+    const st = itemStatus(this.db, item, config.maxAttempts);
+    if (st === 'done') this.db.setState('proposal_streak', 0);
+    else if ((st === 'stuck' || st === 'parked') && !this.db.getState(`streak_counted:${item.id}`)) {
+      this.db.setState(`streak_counted:${item.id}`, 1);
+      const n = Number(this.db.getState('proposal_streak') ?? 0) + 1;
+      this.db.setState('proposal_streak', n);
+      this.db.event('proposal_streak', { item: item.id, status: st, streak: n });
+    }
+  }
+
   async runJob(item: BacklogItem): Promise<JobOutcome> {
     const db = this.db;
     const prior = db.jobsForItem(item.id);
@@ -161,7 +216,7 @@ class Factory {
         output_tokens: r.outputTokens,
         summary: r.text.slice(0, 4000),
       });
-      ev('agent_result', { outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, turns: r.turns, model: r.model });
+      ev('agent_result', { role: 'builder', outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, turns: r.turns, model: r.model });
       this.applyHeadroom(r.rateLimit);
 
       if (r.outcome === 'billing') {
@@ -212,6 +267,48 @@ class Factory {
         return 'failed';
       }
 
+      // How strong are the hidden checks? Factory-written items must earn the merge.
+      if (item.holdout.length) {
+        phase('calibrating');
+        let cal = await this.measure(item, dir, jobId);
+        if (!cal.baselineOk) {
+          keepAs = `failed/job-${jobId}`;
+          end('failed', { failure: 'hidden checks passed once and then failed on the same code (flaky checks or flaky code)' });
+          return 'failed';
+        }
+        if (item.source === 'factory' && cal.score < config.minKillRate) {
+          phase('strengthening');
+          const st = await strengthenChecks(this.ctx(), item, dir, cal, jobId);
+          if (st.verdict === 'billing') {
+            end('aborted', { failure: 'billing guard' });
+            return 'billing';
+          }
+          if (st.verdict === 'limited') {
+            end('limited', { failure: 'usage limit while strengthening checks' });
+            return 'limited';
+          }
+          if (st.verdict === 'ok') {
+            fs.writeFileSync(item.holdout[0], st.content!);
+            const g = await holdoutGate(dir, item);
+            ev('gate', { gate: 'holdout', ok: g.ok, ms: g.ms, detail: g.detail.slice(0, 2000), after: 'strengthen' });
+            if (!g.ok) {
+              keepAs = `failed/job-${jobId}`;
+              end('failed', { failure: `gate "holdout" failed (strengthened checks):\n${g.detail}` });
+              return 'failed';
+            }
+            cal = await this.measure(item, dir, jobId);
+          }
+          if (cal.score < config.minKillRate) {
+            const reason = `hidden checks catch only ${Math.round(cal.score * 100)}% of planted bugs (need ${Math.round(config.minKillRate * 100)}%)${st.reason ? `; ${st.reason.split('\n')[0]}` : ''}`;
+            db.setState(`parked:${item.id}`, reason);
+            keepAs = `unverified/job-${jobId}`;
+            ev('item_parked', { item: item.id, reason });
+            end('aborted', { failure: `parked: ${reason}` });
+            return 'aborted';
+          }
+        }
+      }
+
       phase('merging');
       const before = await headSha(dir);
       if (!(await rebaseOnto(dir, 'main'))) {
@@ -256,6 +353,11 @@ class Factory {
     let idleLogged = false;
     let stopReason = 'finished';
     try {
+      if (RESET_PROPOSALS) {
+        db.setState('proposal_streak', 0);
+        db.setState('propose_after', null);
+        db.event('proposals_reset', {});
+      }
       await this.recover();
       const auth = await authGuard();
       if (!auth.ok) {
@@ -282,14 +384,41 @@ class Factory {
         }
         const item = pickNext(db, loadBacklog(config.backlogDir, config.holdoutDir), config.maxAttempts);
         if (!item) {
+          const can = shouldPropose(db);
+          if (can.ok && !(await rootOnMain())) {
+            can.ok = false;
+            can.reason = 'root checkout is not on main (proposals are committed there)';
+          }
+          if (can.ok) {
+            idleLogged = false;
+            const o = await proposeItem(this.ctx());
+            if (o === 'billing') {
+              stopReason = 'billing guard';
+              break;
+            }
+            if (o === 'error') {
+              this.consecutiveErrors++;
+              if (this.consecutiveErrors >= config.maxConsecutiveErrors) {
+                stopReason = `${this.consecutiveErrors} errors in a row`;
+                this.hardStop(stopReason);
+                break;
+              }
+              await wait(60_000 * this.consecutiveErrors);
+            } else this.consecutiveErrors = 0;
+            if (ONCE) {
+              stopReason = 'ran one proposal (--once)';
+              break;
+            }
+            continue;
+          }
           if (ONCE || UNTIL_IDLE) {
-            stopReason = 'nothing to do';
+            stopReason = `nothing to do${can.reason ? ` (${can.reason})` : ''}`;
             break;
           }
           this.setPhase('idle');
           if (!idleLogged) {
-            db.event('idle', {});
-            log('backlog empty; waiting for new items');
+            db.event('idle', { reason: can.reason });
+            log(`backlog empty; waiting for new items (${can.reason})`);
             idleLogged = true;
           }
           await wait(config.idlePollMs);
@@ -297,6 +426,7 @@ class Factory {
         }
         idleLogged = false;
         const outcome = await this.runJob(item);
+        this.updateStreak(item);
         if (outcome === 'billing') {
           stopReason = 'billing guard';
           break;
