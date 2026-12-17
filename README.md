@@ -19,6 +19,7 @@ backlog/NNN.md ─► builder ─► commit ─► gates ─► calibrate ─►
 npm run factory              # run until stopped
 npm run factory -- --once    # one job, then exit
 npm run watch                # live status in another terminal
+npm run line                 # animated factory line at http://127.0.0.1:4500 (read-only)
 node kernel/status.ts --job 3   # one job's full history, failure and builder summary
 npm run stop                 # stop after the current step (or Ctrl-C the factory)
 ```

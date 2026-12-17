@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Factory line</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #0f1216; --panel: #161b22; --line: #2a313b; --text: #d8dee6; --dim: #7d8794;
+    --accent: #6cb6ff; --ok: #4fc483; --warn: #e3b341; --bad: #f47067; --work: #6cb6ff;
+    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; padding: 14px 22px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .02em; }
+  .pill { display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px; border-radius: 999px; background: #1f2630; font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); }
+  .running .dot { background: var(--ok); box-shadow: 0 0 0 0 rgba(79,196,131,.6); animation: beat 1.6s infinite; }
+  .paused .dot { background: var(--warn); }
+  .halted .dot { background: var(--bad); }
+  @keyframes beat { 70% { box-shadow: 0 0 0 8px rgba(79,196,131,0); } 100% { box-shadow: 0 0 0 0 rgba(79,196,131,0); } }
+  .dim { color: var(--dim); }
+  .meters { display: flex; gap: 18px; margin-left: auto; align-items: center; }
+  .meter { width: 150px; }
+  .meter .lbl { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); }
+  .bar { position: relative; height: 7px; background: #232a33; border-radius: 4px; overflow: hidden; }
+  .bar > i { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 4px; transition: width .6s; }
+  .bar > b { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--warn); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; padding: 18px 22px; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 18px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+  .tabs button { background: none; border: 1px solid var(--line); color: var(--dim); padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  .tabs button:first-child { border-radius: 6px 0 0 6px; } .tabs button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+  .tabs button.on { color: var(--text); background: #222a35; }
+  svg { width: 100%; height: auto; display: block; }
+  .st rect { fill: #1b222b; stroke: var(--line); stroke-width: 1.5; transition: stroke .4s, fill .4s; }
+  .st.active rect { stroke: var(--work); fill: #1a2633; }
+  .st text { fill: var(--text); font-size: 13px; text-anchor: middle; }
+  .st text.who { fill: var(--dim); font-size: 11px; }
+  .belt { stroke: #2b333e; stroke-width: 6; stroke-linecap: round; }
+  .flow { stroke: var(--work); stroke-width: 2; stroke-dasharray: 4 10; animation: flow 1s linear infinite; opacity: .55; }
+  @keyframes flow { to { stroke-dashoffset: -14; } }
+  #token.moving { transition: transform 1.1s cubic-bezier(.6,.05,.3,1); }
+  #token circle.core { fill: var(--work); }
+  #token circle.ring { fill: none; stroke: var(--work); stroke-width: 2; animation: ring 1.8s ease-out infinite; transform-origin: center; transform-box: fill-box; }
+  #token.idle circle.ring { animation: none; opacity: 0; }
+  #token text { fill: #0b1220; font-size: 11px; font-weight: 700; text-anchor: middle; }
+  @keyframes ring { from { opacity: .8; transform: scale(1); } to { opacity: 0; transform: scale(2.4); } }
+  .gate circle { stroke: #0f1216; stroke-width: 1.5; }
+  .g-waiting { fill: #2f3843; } .g-running { fill: var(--work); animation: blink 1s infinite; } .g-pass { fill: var(--ok); } .g-fail { fill: var(--bad); }
+  @keyframes blink { 50% { opacity: .35; } }
+  .parked circle { fill: var(--warn); } .stuck circle { fill: var(--bad); }
+  .stopped-item text { fill: var(--dim); font-size: 10px; text-anchor: middle; }
+  .hop circle { fill: #3a4554; } .hop.f circle { fill: #4b5d74; }
+  .shipped text { fill: var(--ok); font-size: 12px; text-anchor: middle; }
+  .bubble { fill: #aeb8c4; font-size: 12px; text-anchor: middle; }
+  .now { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; margin-top: 12px; font-size: 13px; }
+  .now > :nth-child(odd) { color: var(--dim); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--dim); font-weight: 500; font-size: 12px; border-bottom: 1px solid var(--line); padding: 4px 8px 6px 0; }
+  td { border-bottom: 1px solid #1f262f; padding: 7px 8px 7px 0; vertical-align: top; }
+  .state { white-space: nowrap; font-weight: 600; }
+  .s-done { color: var(--ok); } .s-running { color: var(--work); } .s-pending { color: var(--dim); } .s-stuck { color: var(--bad); } .s-parked, .s-blocked { color: var(--warn); }
+  .path { display: flex; flex-wrap: wrap; gap: 4px; }
+  .path span { background: #1f2630; border-radius: 4px; padding: 0 6px; font-size: 11.5px; color: #aeb8c4; white-space: nowrap; }
+  .path span.bad { color: var(--bad); } .path span.ok { color: var(--ok); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 6px 0; border-bottom: 1px solid #1f262f; }
+  li:last-child { border-bottom: 0; }
+  .need-stop { color: var(--bad); } .need-warn { color: var(--warn); } .need-info { color: var(--text); }
+  .feed { max-height: 420px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .feed li { padding: 2px 0; border: 0; display: grid; grid-template-columns: 62px 1fr; overflow-wrap: anywhere; }
+  .feed .t-ok { color: var(--ok); } .feed .t-bad { color: var(--bad); } .feed .t-warn { color: var(--warn); } .feed .t-dim { color: var(--dim); }
+  footer { display: flex; flex-wrap: wrap; gap: 28px; padding: 0 22px 22px; }
+  .num { font-size: 22px; font-weight: 600; } .num + div { font-size: 12px; color: var(--dim); }
+  .empty { color: var(--dim); font-style: italic; }
+  #err { display: none; background: #3b1d1d; color: var(--bad); padding: 8px 22px; }
+</style>
+</head>
+<body>
+<div id="err"></div>
+<header>
+  <h1>Factory line</h1>
+  <span id="pill" class="pill"><span class="dot"></span><span id="pilltext">…</span></span>
+  <span id="since" class="dim"></span>
+  <div class="meters" id="meters"></div>
+</header>
+<main>
+  <div>
+    <section>
+      <h2><span id="linetitle">The line, right now</span><span class="tabs"><button id="b-diagram" class="on">Diagram</button><button id="b-table">Table</button></span></h2>
+      <div id="v-diagram">
+        <svg id="svg" viewBox="0 0 1040 250" aria-label="factory line"></svg>
+        <div class="now" id="now"></div>
+      </div>
+      <div id="v-table" hidden></div>
+    </section>
+    <section>
+      <h2>Every item and the path it took</h2>
+      <div id="items"></div>
+    </section>
+  </div>
+  <div>
+    <section><h2>Needs you</h2><ul id="needs"></ul></section>
+    <section><h2>Shipped today</h2><ul id="shipped"></ul></section>
+    <section><h2>Next in the hopper</h2><ul id="hopper"></ul></section>
+    <section><h2>Live feed</h2><ul class="feed" id="feed"></ul></section>
+  </div>
+</main>
+<footer id="counters"></footer>
+<script>
+const STATIONS = [
+  ['backlog', 'Backlog', ''], ['propose', 'Propose', 'proposer'], ['examine', 'Hidden checks', 'examiner'],
+  ['build', 'Build', 'builder'], ['gates', 'Gates', 'kernel'], ['calibrate', 'Plant bugs', 'kernel'], ['merge', 'Merge', 'kernel'],
+];
+const GATES = ['scope', 'tests', 'holdout', 'regression'];
+const X0 = 70, DX = 135, Y = 110, W = 112, H = 58;
+const sx = (k) => X0 + STATIONS.findIndex((s) => s[0] === k) * DX;
+const NS = 'http://www.w3.org/2000/svg';
+const $ = (id) => document.getElementById(id);
+
+function el(tag, attrs = {}, text) {
+  const e = tag === 'svg' || ['rect', 'circle', 'text', 'line', 'g', 'path', 'title'].includes(tag) ? document.createElementNS(NS, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const ago = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`; };
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const hm = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+// ── static parts of the diagram ──
+const svg = $('svg');
+svg.append(el('line', { class: 'belt', x1: X0, y1: Y, x2: sx('merge') + 70, y2: Y }));
+const flow = el('line', { class: 'flow', x1: X0, y1: Y, x2: X0, y2: Y });
+svg.append(flow);
+const stEls = {};
+for (const [k, label, who] of STATIONS) {
+  const g = el('g', { class: 'st' });
+  g.append(el('rect', { x: sx(k) - W / 2, y: Y - H / 2, width: W, height: H, rx: 9 }));
+  g.append(el('text', { x: sx(k), y: Y - 4 }, label));
+  g.append(el('text', { class: 'who', x: sx(k), y: Y + 14 }, who));
+  svg.append(g);
+  stEls[k] = g;
+}
+const gateG = el('g');
+GATES.forEach((name, i) => {
+  const c = el('g', { class: 'gate' });
+  const circle = el('circle', { cx: sx('gates') - 36 + i * 24, cy: Y + H / 2 + 14, r: 7, class: 'g-waiting' });
+  circle.append(el('title', {}, name));
+  c.append(circle);
+  c.append(el('text', { x: sx('gates') - 36 + i * 24, y: Y + H / 2 + 34, class: 'bubble', 'font-size': 9 }, name[0].toUpperCase()));
+  gateG.append(c);
+});
+svg.append(gateG);
+const calG = el('g');
+svg.append(calG);
+const dynamic = el('g');
+svg.append(dynamic);
+const token = el('g', { id: 'token', class: 'idle' });
+token.append(el('circle', { class: 'ring', cx: 0, cy: 0, r: 15 }), el('circle', { class: 'core', cx: 0, cy: 0, r: 15 }), el('text', { x: 0, y: 4 }, ''));
+const bubble = el('text', { class: 'bubble', x: 22, y: 4, 'text-anchor': 'start', style: 'text-anchor:start;fill:#d8dee6' }, '');
+token.append(bubble);
+svg.append(token);
+
+let view = 'diagram';
+$('b-diagram').onclick = () => { view = 'diagram'; $('b-diagram').classList.add('on'); $('b-table').classList.remove('on'); $('v-diagram').hidden = false; $('v-table').hidden = true; };
+$('b-table').onclick = () => { view = 'table'; $('b-table').classList.add('on'); $('b-diagram').classList.remove('on'); $('v-diagram').hidden = true; $('v-table').hidden = false; };
+
+let last = null, lastAt = 0;
+
+function render(d) {
+  const now = Date.now();
+  const f = d.factory;
+  // header
+  $('pill').className = 'pill ' + f.state;
+  $('pilltext').textContent = f.state === 'running' ? (f.phase === 'idle' ? 'idle' : 'running') : f.state;
+  $('since').textContent = f.state === 'running' && f.since ? `self-running since ${hm(f.since)}` : f.state === 'paused' ? `until ${hm(f.pausedUntil)}` : '';
+  const meters = $('meters'); meters.replaceChildren();
+  if (d.usage) {
+    for (const w of d.usage.windows) {
+      const m = el('div', { class: 'meter' });
+      const lbl = el('div', { class: 'lbl' });
+      lbl.append(el('span', {}, w.name.replace('_', ' ')), el('span', {}, `${w.pct}%`));
+      const bar = el('div', { class: 'bar' });
+      const fill = el('i'); fill.style.width = Math.min(100, w.pct) + '%';
+      if (w.pct >= 80) fill.style.background = 'var(--warn)';
+      const mark = el('b'); mark.style.left = '80%';
+      bar.append(fill, mark); m.append(lbl, bar);
+      if (w.resetsAt) m.title = `resets ${new Date(w.resetsAt).toLocaleString()} · factory pauses at 80%`;
+      meters.append(m);
+    }
+    meters.append(el('span', { class: d.usage.extra === 'off' ? 'dim' : 'need-stop' }, `extra usage: ${d.usage.extra}`));
+  }
+
+  // diagram
+  const c = d.current;
+  for (const [k] of STATIONS) stEls[k].classList.toggle('active', !!c && c.station === k);
+  dynamic.replaceChildren(); calG.replaceChildren();
+  // hopper dots at backlog
+  d.hopper.slice(0, 8).forEach((h, i) => {
+    const g = el('g', { class: 'hop' + (h.source === 'factory' ? ' f' : '') });
+    g.append(el('circle', { cx: sx('backlog') - 42 + (i % 8) * 12, cy: Y - H / 2 - 12, r: 4.5 }));
+    g.firstChild.append(el('title', {}, `${h.id} ${h.title}`));
+    dynamic.append(g);
+  });
+  if (d.hopper.length) dynamic.append(el('text', { class: 'bubble', x: sx('backlog'), y: Y - H / 2 - 24 }, `${d.hopper.length} waiting`));
+  // stopped items under the station where they stopped
+  const under = {};
+  for (const it of d.items.filter((i) => i.endedAt)) {
+    const n = (under[it.endedAt] = (under[it.endedAt] ?? 0) + 1);
+    const x = sx(it.endedAt) - 40 + (n - 1) * 26, y = Y + H / 2 + 58;
+    const g = el('g', { class: it.status === 'parked' ? 'parked' : 'stuck' });
+    const circle = el('circle', { cx: x, cy: y, r: 6 });
+    circle.append(el('title', {}, `${it.id} ${it.title}: ${it.status}${it.note ? ' — ' + it.note : ''}`));
+    g.append(circle);
+    const t = el('g', { class: 'stopped-item' }); t.append(el('text', { x, y: y + 18 }, it.id));
+    dynamic.append(g, t);
+  }
+  // shipped count
+  const done = d.items.filter((i) => i.status === 'done').length;
+  const sg = el('g', { class: 'shipped' });
+  sg.append(el('text', { x: sx('merge') + 2, y: Y - H / 2 - 12 }, `✓ ${done} merged`));
+  dynamic.append(sg);
+
+  // gates & calibration
+  const gates = c?.gates ?? {};
+  GATES.forEach((name, i) => gateG.children[i].firstChild.setAttribute('class', 'g-' + (gates[name] ?? 'waiting')));
+  if (c?.calibration) {
+    const { killed, total, score } = c.calibration;
+    const x = sx('calibrate') - 40, y = Y + H / 2 + 10;
+    calG.append(el('rect', { x, y, width: 80, height: 7, rx: 3, fill: '#2f3843' }));
+    calG.append(el('rect', { x, y, width: 80 * score, height: 7, rx: 3, fill: score >= 0.7 ? 'var(--ok)' : 'var(--warn)' }));
+    calG.append(el('rect', { x: x + 56, y: y - 3, width: 2, height: 13, fill: 'var(--warn)' }));
+    calG.append(el('text', { class: 'bubble', x: sx('calibrate'), y: y + 22 }, `${killed}/${total} bugs caught`));
+  } else if (c?.station === 'calibrate') {
+    calG.append(el('text', { class: 'bubble', x: sx('calibrate'), y: Y + H / 2 + 20 }, 'planting bugs…'));
+  }
+
+  // token (no slide on the very first paint)
+  if (last && !token.dataset.painted) { token.dataset.painted = '1'; requestAnimationFrame(() => token.classList.add('moving')); }
+  svg.setAttribute('viewBox', `0 0 1040 ${d.items.some((i) => i.endedAt) ? 250 : 200}`);
+  if (c) {
+    token.classList.remove('idle');
+    token.style.transform = `translate(${sx(c.station)}px, ${Y - H / 2 - 30}px)`;
+    token.querySelector('text').textContent = c.item ?? '?';
+    const a = c.activity, quiet = a ? now - a.at : 0;
+    bubble.textContent = a ? (quiet > 60_000 ? `quiet ${ago(quiet)}` : a.what) : c.station === 'gates' ? 'checking' : '';
+    const from = c.kind === 'proposal' ? sx('propose') : sx('build');
+    flow.setAttribute('x1', Math.min(from, sx(c.station))); flow.setAttribute('x2', sx(c.station));
+  } else {
+    token.classList.add('idle');
+    token.style.transform = `translate(${sx('backlog')}px, ${Y - H / 2 - 30}px)`;
+    token.querySelector('text').textContent = '';
+    bubble.textContent = f.state === 'paused' ? 'paused' : f.state === 'running' ? 'waiting for work' : 'stopped';
+    flow.setAttribute('x2', X0);
+  }
+  const nowEl = $('now'); nowEl.replaceChildren();
+  const row = (k, v) => nowEl.append(el('div', {}, k), el('div', {}, v));
+  if (c) {
+    row('Work', `${c.item ? c.item + ' · ' : ''}${c.title}`);
+    row('Step', `${STATIONS.find((s) => s[0] === c.station)[1]} — ${c.who}${c.attempt ? ` · try ${c.attempt}` : ''}${c.examRound ? ` · round ${c.examRound}` : ''}`);
+    row('In this step', `${ago(now - c.stationSince)} (whole job ${ago(now - c.startedAt)})`);
+    if (c.doing) row('Last action', c.doing);
+    if (c.activity) row('Model', `${c.activity.what} · last output ${ago(now - c.activity.at)} ago`);
+  } else {
+    row('Now', f.state === 'paused' ? `paused until ${hm(f.pausedUntil)}: ${f.reason}` : f.state === 'running' ? 'no work in progress' : (f.reason ?? 'factory is not running'));
+  }
+
+  // table view (current step per item)
+  const tv = $('v-table'); tv.replaceChildren();
+  const t = el('table'); const hr = el('tr');
+  for (const h of ['Work', 'Step', 'Who', 'Doing right now', 'Try', 'In this step', 'State']) hr.append(el('th', {}, h));
+  t.append(hr);
+  const active = d.items.filter((i) => i.status !== "done");
+  if (c && c.kind === 'proposal' && !c.item) {
+    const r = el('tr');
+    for (const v of ['new item', STATIONS.find((s) => s[0] === c.station)[1], c.who, c.doing ?? (c.activity?.what ?? ''), '', ago(now - c.stationSince), 'being proposed']) r.append(el('td', {}, v));
+    t.append(r);
+  }
+  for (const it of active) {
+    const cur = c && c.item === it.id ? c : null;
+    const r = el('tr');
+    r.append(el('td', {}, `${it.id} ${it.title}`));
+    r.append(el('td', {}, cur ? STATIONS.find((s) => s[0] === cur.station)[1] : it.endedAt ? STATIONS.find((s) => s[0] === it.endedAt)[1] : 'Backlog'));
+    r.append(el('td', {}, cur ? cur.who : ''));
+    r.append(el('td', {}, cur ? cur.doing ?? cur.activity?.what ?? '' : it.note ?? ''));
+    r.append(el('td', {}, cur?.attempt ? String(cur.attempt) : it.attempts ? String(it.attempts) : ''));
+    r.append(el('td', {}, cur ? ago(now - cur.stationSince) : ''));
+    r.append(el('td', { class: `state s-${it.status}` }, cur ? 'being worked on' : it.status));
+    t.append(r);
+  }
+  if (t.children.length === 1) tv.append(el('div', { class: 'empty' }, 'Nothing open: every item is merged.'));
+  else tv.append(t);
+
+  // all items with paths
+  const items = $('items'); items.replaceChildren();
+  const it2 = el('table'); const h2 = el('tr');
+  for (const h of ['Item', 'By', 'Path through the factory', 'Checks', 'State']) h2.append(el('th', {}, h));
+  it2.append(h2);
+  for (const it of [...d.items].reverse()) {
+    const r = el('tr');
+    r.append(el('td', {}, `${it.id} ${it.title}`));
+    r.append(el('td', { class: 'dim' }, it.source === 'factory' ? 'factory' : 'you'));
+    const p = el('div', { class: 'path' });
+    for (const s of it.path) p.append(el('span', { class: /failed|parked/.test(s) ? 'bad' : s === 'merged' ? 'ok' : '' }, s));
+    const td = el('td'); td.append(p); r.append(td);
+    r.append(el('td', {}, it.checks === null ? '' : `${Math.round(it.checks * 100)}%`));
+    r.append(el('td', { class: `state s-${it.status}` }, it.status));
+    it2.append(r);
+  }
+  items.append(it2);
+
+  // side panels
+  const list = (id, rows, empty) => { const u = $(id); u.replaceChildren(...(rows.length ? rows : [el('li', { class: 'empty' }, empty)])); };
+  list('needs', d.needsYou.map((n) => el('li', { class: 'need-' + n.level }, n.text)), 'Nothing. It is running on its own.');
+  list('shipped', d.shipped.map((s) => {
+    const li = el('li'); li.append(el('div', {}, `${hm(s.at)} · ${s.id} ${s.title}`));
+    const p = el('div', { class: 'path' }); for (const x of s.path) p.append(el('span', { class: x === 'merged' ? 'ok' : '' }, x));
+    li.append(p, el('div', { class: 'dim' }, `${s.minutes} min from start to merge`)); return li;
+  }), 'Nothing merged yet today.');
+  list('hopper', d.hopper.map((h) => el('li', {}, `${h.id} ${h.title}${h.source === 'factory' ? '  · by factory' : ''}`)), 'Empty: the proposer writes the next item when the factory is free.');
+  list('feed', d.feed.map((e) => { const li = el('li', { class: e.tone ? 't-' + e.tone : '' }); li.append(el('span', { class: 'dim' }, clock(e.ts).slice(0, 8)), el('span', {}, (e.job ? `#${e.job} ` : '') + e.text)); return li; }), 'No events yet.');
+
+  // counters
+  const k = d.counters; const ft = $('counters'); ft.replaceChildren();
+  const stat = (n, label) => { const g = el('div'); g.append(el('div', { class: 'num' }, n), el('div', {}, label)); ft.append(g); };
+  stat(String(k.mergedToday), 'items merged today');
+  stat(k.firstTry === null ? '–' : `${Math.round(k.firstTry * 100)}%`, 'merged on the first try');
+  stat(k.medianMinutes === null ? '–' : `${k.medianMinutes} min`, 'median time, start to merge');
+  stat(`${k.failedToday} of ${k.startedToday}`, 'jobs failed today');
+  stat(String(k.merged), 'items merged in all');
+}
+
+async function tick() {
+  try {
+    const r = await fetch('/api/line', { cache: 'no-store' });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    last = d; lastAt = Date.now(); $('err').style.display = 'none';
+    render(d);
+  } catch (e) {
+    $('err').textContent = `can't read the factory: ${e.message}`; $('err').style.display = 'block';
+  }
+}
+tick();
+setInterval(tick, 2000);
+setInterval(() => { if (last) $('linetitle').textContent = `The line, right now · updated ${ago(Date.now() - lastAt)} ago`; }, 1000);
+</script>
+</body>
+</html>
