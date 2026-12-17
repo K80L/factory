@@ -1,0 +1,64 @@
+import { run } from './proc.ts';
+
+export async function git(args: string[], cwd: string, allowFail = false): Promise<string> {
+  const r = await run('git', args, { cwd });
+  if (r.code !== 0 && !allowFail) {
+    throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || r.stdout).trim()}`);
+  }
+  return r.stdout.trim();
+}
+
+const IDENTITY = ['-c', 'user.name=factory', '-c', 'user.email=factory@localhost'];
+
+export async function headSha(cwd: string, ref = 'HEAD'): Promise<string> {
+  return git(['rev-parse', ref], cwd);
+}
+
+export async function createWorktree(root: string, dir: string, branch: string, base = 'main'): Promise<void> {
+  await git(['worktree', 'add', '-q', '-b', branch, dir, base], root);
+}
+
+/** Remove the worktree. Keeps the branch under keepAs (for inspection) or deletes it. */
+export async function removeWorktree(root: string, dir: string, branch: string, keepAs?: string): Promise<void> {
+  await git(['worktree', 'remove', '--force', dir], root, true);
+  if (keepAs) await git(['branch', '-M', branch, keepAs], root, true);
+  else await git(['branch', '-D', branch], root, true);
+  await git(['worktree', 'prune'], root, true);
+}
+
+/** Stage and commit everything. Returns false when there was nothing to commit. */
+export async function commitAll(dir: string, message: string): Promise<boolean> {
+  await git(['add', '-A'], dir);
+  const status = await git(['status', '--porcelain'], dir);
+  if (!status) return false;
+  await git([...IDENTITY, 'commit', '-q', '--no-verify', '-m', message], dir);
+  return true;
+}
+
+export async function changedFiles(dir: string, base = 'main'): Promise<string[]> {
+  const out = await git(['diff', '--name-only', `${base}...HEAD`], dir);
+  return out ? out.split('\n') : [];
+}
+
+/** Rebase the worktree's branch onto base. Returns false (and aborts) on conflict. */
+export async function rebaseOnto(dir: string, base = 'main'): Promise<boolean> {
+  const r = await run('git', [...IDENTITY, 'rebase', '-q', base], { cwd: dir });
+  if (r.code === 0) return true;
+  await git(['rebase', '--abort'], dir, true);
+  return false;
+}
+
+/**
+ * Fast-forward main to the job branch. Works whether or not main is checked out
+ * in the root checkout. Fails without changing anything if a fast-forward is not
+ * possible or would overwrite uncommitted changes in the root checkout.
+ */
+export async function fastForwardMain(root: string, branch: string): Promise<{ ok: boolean; error?: string }> {
+  const current = await git(['rev-parse', '--abbrev-ref', 'HEAD'], root);
+  const r =
+    current === 'main'
+      ? await run('git', ['merge', '-q', '--ff-only', branch], { cwd: root })
+      : await run('git', ['fetch', '-q', '.', `${branch}:main`], { cwd: root });
+  if (r.code === 0) return { ok: true };
+  return { ok: false, error: (r.stderr || r.stdout).trim() };
+}

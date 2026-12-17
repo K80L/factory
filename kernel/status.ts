@@ -1,0 +1,141 @@
+// What is the factory doing right now?
+//   node kernel/status.ts           one snapshot
+//   node kernel/status.ts --watch   refresh every 2 s
+//   node kernel/status.ts --job 7   one job's full event history
+import fs from 'node:fs';
+import { config } from './config.ts';
+import { FactoryDb, type EventRow, type JobRow } from './db.ts';
+import { itemStatus, loadBacklog } from './backlog.ts';
+
+const args = process.argv.slice(2);
+const WATCH = args.includes('--watch');
+const JOB = args.includes('--job') ? Number(args[args.indexOf('--job') + 1]) : undefined;
+
+const c = {
+  dim: (s: string) => `\x1b[2m${s}\x1b[0m`,
+  ok: (s: string) => `\x1b[32m${s}\x1b[0m`,
+  warn: (s: string) => `\x1b[33m${s}\x1b[0m`,
+  bad: (s: string) => `\x1b[31m${s}\x1b[0m`,
+  bold: (s: string) => `\x1b[1m${s}\x1b[0m`,
+};
+
+function ago(ms: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`;
+  return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
+}
+
+function clock(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
+
+function describe(e: EventRow): string {
+  let d: Record<string, any> = {};
+  try {
+    d = JSON.parse(e.data);
+  } catch {}
+  switch (e.kind) {
+    case 'tool': return `${d.name} ${c.dim(d.target ?? '')}`;
+    case 'say': return c.dim(`“${String(d.text).split('\n')[0].slice(0, 90)}”`);
+    case 'phase': return `phase → ${d.phase}`;
+    case 'gate': return `gate ${d.gate} ${d.ok ? c.ok('pass') : c.bad('FAIL')} ${c.dim(`${d.ms} ms`)}`;
+    case 'job_start': return c.bold(`start item ${d.item} "${d.title}" attempt ${d.attempt}`);
+    case 'job_end': {
+      const color = d.status === 'merged' ? c.ok : d.status === 'failed' ? c.bad : c.warn;
+      return color(`end: ${d.status}`) + (d.failure ? ' ' + c.dim(String(d.failure).split('\n')[0].slice(0, 90)) : '');
+    }
+    case 'agent_init': return `session ${c.dim(String(d.session).slice(0, 8))} model ${d.model} billing ${d.apiKeySource === 'none' ? c.ok('subscription') : c.bad(d.apiKeySource)}`;
+    case 'agent_result': return `session ${d.outcome} · ${d.turns} turns · ~$${Number(d.cost_usd ?? 0).toFixed(2)} API-equivalent`;
+    case 'rate_limit': return c.dim(`usage ${Object.entries(d.unifiedWindows ?? {}).map(([k, w]: [string, any]) => `${k} ${Math.round((w.utilization ?? 0) * 100)}%`).join(' ')}`);
+    case 'pause': return c.warn(`paused until ${clock(d.until)}: ${d.reason}`);
+    case 'hard_stop': return c.bad(`HARD STOP: ${d.reason}`);
+    case 'merge': return c.ok(`merged ${String(d.sha).slice(0, 8)} into main`);
+    case 'api_retry': return c.warn(`API retry ${d.attempt}: ${d.error}`);
+    default: return `${e.kind} ${c.dim(e.data.slice(0, 80))}`;
+  }
+}
+
+function render(): string {
+  if (!fs.existsSync(config.dbPath)) return 'factory has never run (no .factory/factory.db yet)';
+  const db = new FactoryDb(config.dbPath, { readOnly: true });
+  try {
+    const out: string[] = [];
+    if (JOB !== undefined) {
+      const job = db.job(JOB);
+      if (!job) return `no job ${JOB}`;
+      out.push(c.bold(`job ${job.id} · item ${job.item_id} · attempt ${job.attempt} · ${job.status}`));
+      for (const e of db.recentEvents(10_000, JOB).reverse()) out.push(`${c.dim(clock(e.ts))}  ${describe(e)}`);
+      if (job.failure) out.push('', c.bad('failure:'), job.failure);
+      if (job.summary) out.push('', c.bold('builder summary:'), job.summary);
+      return out.join('\n');
+    }
+
+    const hb = Number(db.getState('heartbeat') ?? 0);
+    const alive = hb > 0 && Date.now() - hb < 20_000;
+    const phase = db.getState('phase') ?? 'stopped';
+    const pausedUntil = Number(db.getState('paused_until') ?? 0);
+    const stop = fs.existsSync(config.stopFile) ? fs.readFileSync(config.stopFile, 'utf8').trim() : '';
+    const state = !alive
+      ? c.dim('○ not running')
+      : pausedUntil > Date.now()
+        ? c.warn(`◐ paused until ${clock(pausedUntil)} (${db.getState('paused_reason')})`)
+        : c.ok(`● ${phase}`);
+    out.push(`${c.bold('factory')}  ${state}${alive ? c.dim(`  pid ${db.getState('pid')} · heartbeat ${ago(hb)} ago`) : ''}`);
+    if (stop) out.push(c.bad(`         STOP file present: ${stop}`));
+
+    const usageRaw = db.getState('usage');
+    if (usageRaw) {
+      const u = JSON.parse(usageRaw);
+      const wins = Object.entries(u.unifiedWindows ?? {})
+        .map(([k, w]: [string, any]) => {
+          const pct = Math.round((w.utilization ?? 0) * 100);
+          const txt = `${k} ${pct}%${w.resetsAt ? c.dim(` (resets ${new Date(w.resetsAt * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })})`) : ''}`;
+          return pct >= config.maxUtilization * 100 ? c.warn(txt) : txt;
+        })
+        .join('   ');
+      const extra = u.isUsingOverage ? c.bad('IN USE') : ['rejected', 'disabled'].includes(u.overageStatus) ? c.ok('off') : c.warn(String(u.overageStatus ?? 'unknown'));
+      out.push(`${c.bold('usage')}    ${wins}   extra usage: ${extra}  ${c.dim(`as of ${ago(u.seen_at)} ago`)}`);
+    }
+
+    const jobs = db.jobs();
+    const running = jobs.filter((j: JobRow) => j.status === 'running').at(-1);
+    if (running && alive) {
+      out.push(`${c.bold('now')}      job ${running.id} · item ${running.item_id} · attempt ${running.attempt}/${config.maxAttempts} · ${running.phase} for ${ago(running.started_at)}`);
+    }
+
+    const items = loadBacklog(config.backlogDir, config.holdoutDir);
+    const counts: Record<string, number> = {};
+    out.push('', c.bold('backlog'));
+    for (const it of items) {
+      const st = itemStatus(db, it, config.maxAttempts);
+      counts[st] = (counts[st] ?? 0) + 1;
+      const mark = { done: c.ok('✓'), running: c.warn('●'), pending: '○', stuck: c.bad('✗'), blocked: c.dim('–') }[st];
+      const tries = db.jobsForItem(it.id).filter((j) => j.status === 'failed').length;
+      out.push(`  ${mark} ${it.id}  ${it.title}  ${c.dim(st + (tries ? ` · ${tries} failed` : '') + (st === 'blocked' ? ' · no hidden checks in holdout/' : ''))}`);
+    }
+
+    const merged = jobs.filter((j) => j.status === 'merged').length;
+    const cost = jobs.reduce((s, j) => s + (j.cost_usd ?? 0), 0);
+    out.push(
+      '',
+      `${c.bold('totals')}   ${jobs.length} jobs · ${c.ok(`${merged} merged`)} · ${jobs.filter((j) => j.status === 'failed').length} failed · ${jobs.filter((j) => ['limited', 'errored', 'aborted'].includes(j.status)).length} interrupted · ~$${cost.toFixed(2)} API-equivalent ${c.dim('(covered by subscription)')}`,
+    );
+
+    out.push('', c.bold('recent'));
+    for (const e of db.recentEvents(14).reverse()) {
+      out.push(`  ${c.dim(clock(e.ts))} ${e.job_id ? c.dim(`#${e.job_id}`.padEnd(4)) : '    '} ${describe(e)}`);
+    }
+    return out.join('\n');
+  } finally {
+    db.close();
+  }
+}
+
+if (WATCH) {
+  const tick = () => process.stdout.write('\x1b[2J\x1b[H' + render() + '\n' + c.dim('\n(watching; Ctrl-C to exit)') + '\n');
+  tick();
+  setInterval(tick, 2000);
+} else {
+  console.log(render());
+}

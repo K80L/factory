@@ -1,0 +1,76 @@
+// Backlog items are markdown files in backlog/ with a small front-matter block:
+//
+//   ---
+//   id: 001
+//   title: Live dashboard
+//   priority: 1          (lower runs first; default 100)
+//   ---
+//   ## Goal ... ## Contract ...
+//
+// Every item needs hidden acceptance checks in holdout/<id>-*.test.ts,
+// otherwise it is "blocked" and never picked up.
+import fs from 'node:fs';
+import path from 'node:path';
+import type { FactoryDb } from './db.ts';
+
+export interface BacklogItem {
+  id: string;
+  title: string;
+  priority: number;
+  slug: string;
+  file: string;
+  body: string;
+  holdout: string[]; // absolute paths of hidden checks
+}
+
+export type ItemStatus = 'pending' | 'running' | 'done' | 'stuck' | 'blocked';
+
+export function parseItem(file: string, text: string): BacklogItem {
+  const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
+  if (!m) throw new Error(`${file}: missing front matter`);
+  const meta: Record<string, string> = {};
+  for (const line of m[1].split('\n')) {
+    const kv = /^(\w+):\s*(.*)$/.exec(line.trim());
+    if (kv) meta[kv[1]] = kv[2].trim();
+  }
+  if (!meta.id || !meta.title) throw new Error(`${file}: front matter needs id and title`);
+  const base = path.basename(file, '.md');
+  return {
+    id: meta.id,
+    title: meta.title,
+    priority: meta.priority ? Number(meta.priority) : 100,
+    slug: base.replace(/^\d+-/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase() || meta.id,
+    file,
+    body: m[2].trim(),
+    holdout: [],
+  };
+}
+
+export function loadBacklog(backlogDir: string, holdoutDir: string): BacklogItem[] {
+  if (!fs.existsSync(backlogDir)) return [];
+  const holdouts = fs.existsSync(holdoutDir) ? fs.readdirSync(holdoutDir) : [];
+  const items: BacklogItem[] = [];
+  for (const name of fs.readdirSync(backlogDir).sort()) {
+    if (!name.endsWith('.md') || name.startsWith('_')) continue;
+    const file = path.join(backlogDir, name);
+    const item = parseItem(file, fs.readFileSync(file, 'utf8'));
+    item.holdout = holdouts
+      .filter((h) => h.endsWith('.test.ts') && (h.startsWith(`${item.id}-`) || h.startsWith(`${item.id}.`)))
+      .map((h) => path.join(holdoutDir, h));
+    items.push(item);
+  }
+  return items.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+}
+
+export function itemStatus(db: FactoryDb, item: BacklogItem, maxAttempts: number): ItemStatus {
+  const jobs = db.jobsForItem(item.id);
+  if (jobs.some((j) => j.status === 'merged')) return 'done';
+  if (jobs.some((j) => j.status === 'running')) return 'running';
+  if (jobs.filter((j) => j.status === 'failed').length >= maxAttempts) return 'stuck';
+  if (!item.holdout.length) return 'blocked';
+  return 'pending';
+}
+
+export function pickNext(db: FactoryDb, items: BacklogItem[], maxAttempts: number): BacklogItem | undefined {
+  return items.find((i) => itemStatus(db, i, maxAttempts) === 'pending');
+}

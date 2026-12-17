@@ -1,0 +1,14 @@
+{
+  "name": "factory",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "factory": "node --no-warnings kernel/run.ts",
+    "status": "node --no-warnings kernel/status.ts",
+    "watch": "node --no-warnings kernel/status.ts --watch",
+    "stop": "mkdir -p .factory && echo \"$(date -u +%FT%TZ) stopped by hand\" > .factory/STOP",
+    "test": "node --no-warnings --test 'test/**/*.test.ts' 'src/**/*.test.ts'",
+    "test:kernel": "node --no-warnings --test 'kernel/test/*.test.ts'"
+  }
+}
