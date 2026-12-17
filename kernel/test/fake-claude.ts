@@ -145,6 +145,13 @@ test('greets', () => {
     }
     result('Built hello.');
     break;
+  case 'breakhello':
+    rateLimit();
+    // Breaks an earlier item and "fixes" that item's visible test to match.
+    write('src/hello.ts', "console.log('HELLO');\n");
+    write('test/hello.test.ts', REAL_TEST.replaceAll('hello world', 'HELLO'));
+    result('Changed hello.');
+    break;
   case 'badwork':
     rateLimit();
     write('src/hello.ts', "console.log('goodbye');\n");

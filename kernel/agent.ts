@@ -117,6 +117,8 @@ export async function runAgent(opts: {
   tools?: string;
   /** Ask for structured output matching this JSON Schema. */
   jsonSchema?: object;
+  /** Called (at most every few seconds) while the model is streaming output or thinking. */
+  onActivity?: (what: 'thinking' | 'writing' | 'tool') => void;
 }): Promise<AgentResult> {
   const { emit } = opts;
   const res: AgentResult = { outcome: 'error', text: '', costUsd: 0, turns: 0, inputTokens: 0, outputTokens: 0 };
@@ -127,7 +129,7 @@ export async function runAgent(opts: {
 
   const args = [
     '-p', opts.prompt,
-    '--output-format', 'stream-json', '--verbose',
+    '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--permission-mode', 'acceptEdits',
     '--permission-prompts', 'none',
     '--setting-sources', 'project',
@@ -137,14 +139,25 @@ export async function runAgent(opts: {
     '--name', opts.name,
   ];
   if (config.model) args.push('--model', config.model);
+  if (config.effort) args.push('--effort', config.effort);
   if (opts.tools) args.push('--tools', opts.tools);
   if (opts.jsonSchema) args.push('--json-schema', JSON.stringify(opts.jsonSchema));
 
+  let lastActivity = 0;
   const onLine = (line: string): boolean | void => {
     let ev: Record<string, any>;
     try {
       ev = JSON.parse(line);
     } catch {
+      return;
+    }
+    if (ev.type === 'stream_event') {
+      // Partial output: only used to show that the model is alive.
+      if (opts.onActivity && Date.now() - lastActivity > 3_000) {
+        lastActivity = Date.now();
+        const d = ev.event?.delta?.type ?? ev.event?.content_block?.type ?? '';
+        opts.onActivity(/thinking/.test(d) ? 'thinking' : /tool|input_json/.test(d) ? 'tool' : 'writing');
+      }
       return;
     }
     if (ev.type === 'system' && ev.subtype === 'init') {

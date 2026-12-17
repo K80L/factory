@@ -30,6 +30,7 @@ export const config = {
 
   agentCmd: env.FACTORY_AGENT_CMD || 'claude',
   model: env.FACTORY_MODEL || undefined, // unset = Claude Code's default model
+  effort: env.FACTORY_EFFORT || undefined, // low | medium | high | xhigh | max; unset = Claude Code's default
 
   maxAttempts: num('FACTORY_MAX_ATTEMPTS', 3),
   sessionTimeoutMs: num('FACTORY_SESSION_TIMEOUT_MIN', 45) * 60_000,

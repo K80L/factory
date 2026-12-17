@@ -147,6 +147,7 @@ async function runExaminer(
       emit: (kind, data) => ctx.db.event(kind, { role: 'examiner', ...(data as object) }, jobId),
       timeoutMs: config.plannerTimeoutMs,
       role: { readHoldout: true, denyEdit },
+      onActivity: (what) => ctx.db.setState('activity', JSON.stringify({ what, at: Date.now() })),
     });
     const verdict = ctx.afterSession('examiner', r, jobId);
     if (verdict !== 'ok') return { verdict };
@@ -200,6 +201,7 @@ export async function proposeItem(ctx: Ctx): Promise<ProposeOutcome> {
       timeoutMs: config.plannerTimeoutMs,
       tools: 'Read,Grep,Glob,Bash',
       jsonSchema: PROPOSAL_SCHEMA,
+      onActivity: (what) => db.setState('activity', JSON.stringify({ what, at: Date.now() })),
     });
     const verdict = ctx.afterSession('proposer', r, null);
     if (verdict !== 'ok') return verdict === 'limited' ? 'limited' : verdict;

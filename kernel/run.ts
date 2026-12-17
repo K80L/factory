@@ -208,6 +208,7 @@ class Factory {
           ev(kind, data);
           if (kind === 'rate_limit') db.setState('usage', JSON.stringify({ ...(data as object), seen_at: Date.now() }));
         },
+        onActivity: (what) => db.setState('activity', JSON.stringify({ what, at: Date.now() })),
       });
       db.updateJob(jobId, {
         cost_usd: r.costUsd,
@@ -253,10 +254,18 @@ class Factory {
 
       const verify = async (label: string): Promise<GateResult | undefined> => {
         phase(label);
-        const results = await runGates(dir, item, (g) => {
-          ev('gate', { gate: g.gate, ok: g.ok, ms: g.ms, detail: g.detail.slice(0, 2000) });
-          log(`  gate ${g.gate}: ${g.ok ? 'pass' : 'FAIL'} (${g.ms} ms)`);
-        });
+        const done = loadBacklog(config.backlogDir, config.holdoutDir).filter(
+          (i) => i.id !== item.id && itemStatus(db, i, config.maxAttempts) === 'done',
+        );
+        const results = await runGates(
+          dir,
+          item,
+          (g) => {
+            ev('gate', { gate: g.gate, ok: g.ok, ms: g.ms, detail: g.detail.slice(0, 2000) });
+            log(`  gate ${g.gate}: ${g.ok ? 'pass' : 'FAIL'} (${g.ms} ms)`);
+          },
+          done,
+        );
         return results.find((g) => !g.ok);
       };
 

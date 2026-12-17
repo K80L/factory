@@ -3,6 +3,7 @@
 //  1. scope     – only writable paths changed, no protected path touched
 //  2. tests     – the repo's own tests pass (run jailed)
 //  3. holdout   – hidden acceptance checks for the item pass (run jailed)
+//  4. regression – hidden checks of every finished item still pass (run jailed)
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
@@ -139,9 +140,23 @@ export async function holdoutGate(dir: string, item: BacklogItem): Promise<GateR
   return { gate: 'holdout', ok: r.ok, detail: r.detail, ms: Date.now() - t };
 }
 
-export async function runGates(dir: string, item: BacklogItem, onGate: (g: GateResult) => void): Promise<GateResult[]> {
+/** Hidden checks of items already merged must keep passing: src/ is shared. */
+export async function regressionGate(dir: string, done: BacklogItem[]): Promise<GateResult> {
+  const t = Date.now();
+  const files = done.flatMap((i) => i.holdout);
+  if (!files.length) return { gate: 'regression', ok: true, detail: 'no finished items yet', ms: 0 };
+  const r = await runHoldout(dir, files);
+  return {
+    gate: 'regression',
+    ok: r.ok,
+    detail: r.ok ? `${r.tests} checks from ${done.length} finished items pass` : `this change breaks finished items (${done.map((i) => i.id).join(', ')}):\n${r.detail}`,
+    ms: Date.now() - t,
+  };
+}
+
+export async function runGates(dir: string, item: BacklogItem, onGate: (g: GateResult) => void, done: BacklogItem[] = []): Promise<GateResult[]> {
   const results: GateResult[] = [];
-  for (const gate of [() => scopeGate(dir), () => testsGate(dir), () => holdoutGate(dir, item)]) {
+  for (const gate of [() => scopeGate(dir), () => testsGate(dir), () => holdoutGate(dir, item), () => regressionGate(dir, done)]) {
     const g = await gate();
     onGate(g);
     results.push(g);

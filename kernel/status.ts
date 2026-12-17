@@ -113,6 +113,15 @@ function render(): string {
     const running = jobs.filter((j: JobRow) => j.status === 'running').at(-1);
     if (running && alive) {
       out.push(`${c.bold('now')}      job ${running.id} · item ${running.item_id} · attempt ${running.attempt}/${config.maxAttempts} · ${running.phase} for ${ago(running.started_at)}`);
+    } else if (alive && ['proposing', 'examining'].includes(phase)) {
+      out.push(`${c.bold('now')}      ${phase} the next backlog item`);
+    }
+    const act = db.getState('activity');
+    if (alive && act && ['building', 'proposing', 'examining', 'strengthening'].includes(phase)) {
+      const a = JSON.parse(act);
+      const quiet = Date.now() - a.at;
+      const txt = `model ${a.what === 'thinking' ? 'thinking' : a.what === 'tool' ? 'calling a tool' : 'writing'} · last output ${ago(a.at)} ago`;
+      out.push(`         ${quiet > 5 * 60_000 ? c.warn(txt + ' (quiet; API retries show in recent)') : c.dim(txt)}`);
     }
 
     const items = loadBacklog(config.backlogDir, config.holdoutDir);

@@ -78,7 +78,8 @@ To retry a parked item, delete its `parked:<id>` key: `sqlite3 .factory/factory.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FACTORY_MODEL` | Claude Code default | model for builder sessions |
+| `FACTORY_MODEL` | Claude Code default | model for all sessions |
+| `FACTORY_EFFORT` | Claude Code default | `low`…`max`; lower effort means shorter thinking and less usage per session |
 | `FACTORY_MAX_UTILIZATION` | `0.8` | pause when a usage window reaches this share |
 | `FACTORY_MAX_ATTEMPTS` | `3` | failed attempts before an item is `stuck` |
 | `FACTORY_SESSION_TIMEOUT_MIN` | `45` | kill a builder session after this long |

@@ -295,3 +295,16 @@ test('self-backlog: invalid proposals are rejected; skip pauses proposing', () =
   t.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'skip' });
   assert.ok(Number(t.db().getState('propose_after')) > Date.now() + 5 * 3600_000);
 });
+
+test('regression gate: breaking a finished item is rejected', () => {
+  const s = sandbox('good,breakhello');
+  // Second item whose build overwrites src/hello.ts with wrong output.
+  fs.writeFileSync(path.join(s.root, 'backlog/901-other.md'), ITEM.replace('id: 900', 'id: 901').replace('title: Hello', 'title: Other'));
+  fs.writeFileSync(path.join(s.root, 'holdout/901-other.test.ts'), "import { test } from 'node:test';\ntest('a', () => {});\n");
+  execFileSync('git', ['add', '-A'], { cwd: s.root });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'item 901'], { cwd: s.root });
+  s.run(['--until-idle'], { FACTORY_MAX_ATTEMPTS: '1' });
+  const jobs = s.db().jobs();
+  assert.deepEqual(jobs.map((j) => [j.item_id, j.status]), [['900', 'merged'], ['901', 'failed']]);
+  assert.match(jobs[1].failure ?? '', /gate "regression" failed[\s\S]*breaks finished items \(900\)/);
+});
