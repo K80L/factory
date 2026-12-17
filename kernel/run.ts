@@ -149,7 +149,10 @@ class Factory {
         cwd: dir,
         prompt: builderPrompt(item, lastFailure),
         name: `factory job ${jobId} (${item.id})`,
-        emit: (kind, data) => ev(kind, data),
+        emit: (kind, data) => {
+          ev(kind, data);
+          if (kind === 'rate_limit') db.setState('usage', JSON.stringify({ ...(data as object), seen_at: Date.now() }));
+        },
       });
       db.updateJob(jobId, {
         cost_usd: r.costUsd,
