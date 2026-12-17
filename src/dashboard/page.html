@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory dashboard</title>
+<style>
+  :root {
+    --surface-0: #f6f6f6; --surface-1: #ffffff; --border: #e2e2e2;
+    --text-primary: #191919; --text-secondary: #666666;
+    --meter-track: #ececec; --meter-fill: #257de0;
+    --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+    --good-bg: #e6f6e9; --warning-bg: #fff5dc; --critical-bg: #fbe7e7; --idle-bg: #ececec;
+    --good-ink: #006c10; --warning-ink: #7a5200; --critical-ink: #a32021;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface-0: #111111; --surface-1: #191919; --border: #2e2e2e;
+      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --meter-track: #2e2e2e; --meter-fill: #338ced;
+      --good-bg: #12301a; --warning-bg: #3a2e0d; --critical-bg: #3d1616; --idle-bg: #2a2a2a;
+      --good-ink: #7fe08f; --warning-ink: #fbcf6b; --critical-ink: #f59a9a;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface-0); color: var(--text-primary);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 16px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-secondary);
+       margin: 0 0 10px; font-weight: 600; }
+  .muted { color: var(--text-secondary); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  #banner { border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; display: flex; gap: 16px;
+            align-items: center; border: 1px solid var(--border); }
+  #banner .icon { font-size: 30px; line-height: 1; width: 36px; text-align: center; }
+  #banner .title { font-size: 22px; font-weight: 700; }
+  #banner.good { background: var(--good-bg); color: var(--good-ink); }
+  #banner.warning { background: var(--warning-bg); color: var(--warning-ink); }
+  #banner.critical { background: var(--critical-bg); color: var(--critical-ink); }
+  #banner.idle { background: var(--idle-bg); color: var(--text-primary); }
+  #banner .detail { color: inherit; opacity: .85; }
+  #updated { margin-left: auto; text-align: right; font-size: 12px; opacity: .8; white-space: nowrap; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+  @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+          min-width: 0; }
+  .meter { margin: 8px 0 12px; }
+  .meter .row { display: flex; justify-content: space-between; gap: 8px; }
+  .meter .value { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .track { height: 8px; background: var(--meter-track); border-radius: 4px; margin-top: 4px; overflow: hidden; }
+  .fill { height: 100%; background: var(--meter-fill); border-radius: 4px; }
+  .fill.warning { background: var(--warning); } .fill.critical { background: var(--critical); }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+  dt { color: var(--text-secondary); } dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .big { font-size: 18px; font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 600; color: var(--text-secondary); font-size: 12px;
+       border-bottom: 1px solid var(--border); padding: 4px 8px; white-space: nowrap; }
+  td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.why { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+  .badge { display: inline-flex; gap: 4px; align-items: center; padding: 1px 8px; border-radius: 10px; font-size: 12px;
+           font-weight: 600; white-space: nowrap; }
+  .badge.good { background: var(--good-bg); color: var(--good-ink); }
+  .badge.warning { background: var(--warning-bg); color: var(--warning-ink); }
+  .badge.critical { background: var(--critical-bg); color: var(--critical-ink); }
+  .badge.idle { background: var(--idle-bg); color: var(--text-secondary); }
+  .scroll { overflow-x: auto; }
+  #events td { border-bottom: none; padding: 2px 8px; }
+  #events tr:nth-child(even) td { background: var(--surface-0); }
+  #events .kind { white-space: nowrap; color: var(--text-secondary); }
+  #events .desc { overflow-wrap: anywhere; }
+  .ok { color: var(--good-ink); } .bad { color: var(--critical-ink); } .warn { color: var(--warning-ink); }
+  .empty { color: var(--text-secondary); font-style: italic; }
+</style>
+</head>
+<body>
+<main>
+  <section id="banner" class="idle" role="status" aria-live="polite">
+    <div class="icon" id="banner-icon">…</div>
+    <div>
+      <div class="title" id="banner-title">Loading…</div>
+      <div class="detail" id="banner-detail"></div>
+    </div>
+    <div id="updated"></div>
+  </section>
+
+  <div class="grid">
+    <section class="card" id="current-card">
+      <h2>Current job</h2>
+      <div id="current"></div>
+    </section>
+    <section class="card" id="usage-card">
+      <h2>Subscription usage</h2>
+      <div id="usage"></div>
+    </section>
+  </div>
+
+  <section class="card" style="margin-bottom:16px">
+    <h2>Recent jobs</h2>
+    <div class="scroll" id="jobs"></div>
+  </section>
+
+  <section class="card">
+    <h2>Recent events</h2>
+    <div class="scroll" id="events"></div>
+  </section>
+</main>
+<script>
+"use strict";
+var POLL_MS = 3000;
+var STALL_MS = 10 * 60 * 1000;
+var last = null, lastOk = 0, lastError = null;
+
+function esc(v) {
+  return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+function $(id) { return document.getElementById(id); }
+function pad(n) { return String(n).padStart(2, "0"); }
+function clock(ms) { var d = new Date(ms); return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()); }
+function when(ms) {
+  var d = new Date(ms), now = new Date();
+  if (d.toDateString() === now.toDateString()) return clock(ms);
+  return d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + clock(ms).slice(0, 5);
+}
+function dur(ms) {
+  var s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m " + pad(s % 60) + "s";
+  if (s < 86400) return Math.floor(s / 3600) + "h " + pad(Math.floor((s % 3600) / 60)) + "m";
+  return Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h";
+}
+function ago(ms) { return dur(Date.now() - ms) + " ago"; }
+function firstLine(s, n) { s = String(s == null ? "" : s).split("\n")[0]; return s.length > n ? s.slice(0, n) + "…" : s; }
+
+var STATUS = {
+  running: ["warning", "●", "running"], merged: ["good", "✓", "merged"], failed: ["critical", "✕", "failed"],
+  limited: ["idle", "⏸", "limited"], errored: ["critical", "!", "errored"], aborted: ["idle", "–", "aborted"]
+};
+function badge(status) {
+  var s = STATUS[status] || ["idle", "?", status];
+  return '<span class="badge ' + s[0] + '"><span aria-hidden="true">' + s[1] + "</span>" + esc(s[2]) + "</span>";
+}
+
+function describe(e) {
+  var d = e.data || {};
+  switch (e.kind) {
+    case "tool": return esc(d.name) + ' <span class="muted mono">' + esc(d.target || "") + "</span>";
+    case "say": return '<span class="muted">“' + esc(firstLine(d.text, 160)) + "”</span>";
+    case "phase": return "phase → <b>" + esc(d.phase) + "</b>";
+    case "gate": return "gate " + esc(d.gate) + " " + (d.ok ? '<span class="ok">✓ pass</span>' : '<span class="bad">✕ FAIL</span>') + ' <span class="muted">' + esc(d.ms) + " ms</span>";
+    case "job_start": return "<b>start item " + esc(d.item) + " “" + esc(d.title) + "” attempt " + esc(d.attempt) + "</b>";
+    case "job_end":
+      var cls = d.status === "merged" ? "ok" : d.status === "failed" || d.status === "errored" ? "bad" : "warn";
+      return '<span class="' + cls + '">end: ' + esc(d.status) + "</span>" + (d.failure ? ' <span class="muted">' + esc(firstLine(d.failure, 140)) + "</span>" : d.reason ? ' <span class="muted">' + esc(d.reason) + "</span>" : "");
+    case "agent_init": return "session " + esc(String(d.session || "").slice(0, 8)) + " · model " + esc(d.model) + " · billing " + (d.apiKeySource === "none" ? '<span class="ok">subscription</span>' : '<span class="bad">' + esc(d.apiKeySource) + "</span>");
+    case "agent_result": return esc(d.role || "builder") + " session " + esc(d.outcome) + " · " + esc(d.turns) + " turns · ~$" + Number(d.cost_usd || 0).toFixed(2) + (d.reason ? ' <span class="muted">' + esc(firstLine(d.reason, 120)) + "</span>" : "");
+    case "calibration": return "checks caught " + esc(d.killed) + "/" + esc(d.total) + " planted bugs (" + Math.round(Number(d.score) * 100) + "%)";
+    case "proposal": return d.outcome === "proposed" ? "<b>proposed " + esc(d.id) + " “" + esc(d.title) + "”</b>" : '<span class="warn">proposal ' + esc(d.outcome) + (d.title ? " “" + esc(d.title) + "”" : "") + "</span>" + (d.errors ? ": " + esc([].concat(d.errors).join("; ")) : d.reason ? ": " + esc(firstLine(d.reason, 140)) : d.rationale ? ' <span class="muted">' + esc(firstLine(d.rationale, 140)) + "</span>" : "");
+    case "exam": return "examiner round " + esc(d.round) + ": " + (d.ok ? '<span class="ok">checks accepted (' + esc(d.tests) + " tests, " + esc(d.fail) + " failing on main)</span>" : '<span class="warn">' + esc(firstLine(d.reason, 140)) + "</span>");
+    case "item_added": return '<span class="ok">added backlog ' + esc(d.id) + " “" + esc(d.title) + "”</span>";
+    case "item_parked": return '<span class="warn">parked item ' + esc(d.item) + ": " + esc(d.reason) + "</span>";
+    case "proposal_streak": return '<span class="warn">factory item ' + esc(d.item) + " ended " + esc(d.status) + " (" + esc(d.streak) + " in a row)</span>";
+    case "proposals_reset": return "proposal streak reset";
+    case "rate_limit":
+      var w = d.unifiedWindows || {};
+      return '<span class="muted">usage ' + Object.keys(w).map(function (k) { return esc(k) + " " + Math.round(((w[k] || {}).utilization || 0) * 100) + "%"; }).join(" · ") + "</span>";
+    case "pause": return '<span class="warn">paused until ' + (d.until ? esc(when(d.until)) : "?") + ": " + esc(d.reason) + "</span>";
+    case "hard_stop": return '<span class="bad"><b>HARD STOP:</b> ' + esc(d.reason) + "</span>";
+    case "merge": return '<span class="ok">merged ' + esc(String(d.sha || "").slice(0, 8)) + " into main</span>";
+    case "api_retry": return '<span class="warn">API retry ' + esc(d.attempt) + ": " + esc(d.error) + "</span>";
+    case "factory_start": return "<b>factory started</b> (pid " + esc(d.pid) + ")";
+    case "factory_stop": return "<b>factory stopped</b>: " + esc(d.reason);
+    case "idle": return '<span class="muted">idle: ' + esc(d.reason || "nothing to do") + "</span>";
+    default: return '<span class="muted mono">' + esc(firstLine(JSON.stringify(d), 160)) + "</span>";
+  }
+}
+
+function render() {
+  var now = Date.now();
+  var banner = $("banner"), icon = "", title = "", detail = "", cls = "idle";
+  var s = last;
+  if (!s) {
+    cls = lastError ? "critical" : "idle"; icon = lastError ? "✕" : "…";
+    title = lastError ? "Dashboard can't reach its server" : "Loading…";
+    detail = lastError ? esc(lastError) : "";
+  } else {
+    var f = s.factory;
+    var paused = f.paused_until != null && f.paused_until > now;
+    var newest = s.events.length ? s.events[0].ts : null;
+    if (!f.running) {
+      cls = "critical"; icon = "■"; title = "Factory is NOT running";
+      detail = f.heartbeat ? "Last heartbeat " + esc(ago(f.heartbeat)) : "No heartbeat recorded";
+      if (f.phase) detail += " · last phase: " + esc(f.phase);
+      if (paused) detail += " · paused until " + esc(when(f.paused_until)) + (f.paused_reason ? " (" + esc(f.paused_reason) + ")" : "");
+    } else if (paused) {
+      cls = "warning"; icon = "⏸"; title = "Factory is PAUSED until " + esc(when(f.paused_until));
+      detail = (f.paused_reason ? esc(f.paused_reason) + " · " : "") + "resumes in " + esc(dur(f.paused_until - now));
+    } else if (newest != null && now - newest > STALL_MS && f.phase !== "idle") {
+      cls = "warning"; icon = "⚠"; title = "Running, but no activity for " + esc(dur(now - newest));
+      detail = "phase: " + esc(f.phase || "unknown") + " · heartbeat " + esc(ago(f.heartbeat));
+    } else {
+      cls = "good"; icon = "●"; title = "Factory is running" + (f.phase ? " · " + esc(f.phase) : "");
+      detail = "heartbeat " + esc(ago(f.heartbeat)) + (newest != null ? " · last event " + esc(ago(newest)) : "");
+    }
+    if (lastError) { detail += ' · <b>connection lost ' + esc(ago(lastOk)) + ", showing stale data</b>"; cls = cls === "good" ? "warning" : cls; }
+  }
+  banner.className = cls;
+  $("banner-icon").textContent = icon;
+  $("banner-icon").setAttribute("aria-hidden", "true");
+  $("banner-title").innerHTML = title;
+  $("banner-detail").innerHTML = detail;
+  $("updated").textContent = lastOk ? "updated " + clock(lastOk) : "";
+  document.title = (s ? (s.factory.running ? (s.factory.paused_until > now ? "⏸ paused" : "● " + (s.factory.phase || "running")) : "■ stopped") : "…") + " · Factory";
+  if (!s) return;
+  renderCurrent(s, now);
+  renderUsage(s.usage, now);
+  renderJobs(s.jobs, now);
+  renderEvents(s.events);
+}
+
+function renderCurrent(s, now) {
+  var job = s.jobs.filter(function (j) { return j.status === "running"; })[0];
+  var el = $("current");
+  if (!job) {
+    var lastJob = s.jobs[0];
+    el.innerHTML = '<div class="big muted">No job running</div>' +
+      (s.factory.phase ? '<div>factory phase: <b>' + esc(s.factory.phase) + "</b></div>" : "") +
+      (lastJob ? '<div class="muted" style="margin-top:6px">last job #' + esc(lastJob.id) + " (item " + esc(lastJob.item_id) + ") " + badge(lastJob.status) + (lastJob.ended_at ? " " + esc(ago(lastJob.ended_at)) : "") + "</div>" : "");
+    return;
+  }
+  var stale = !s.factory.running ? '<div class="bad" style="margin-bottom:6px"><b>⚠ Marked running, but the factory is not running</b> (it will be aborted on the next start)</div>' : "";
+  var evs = s.events.filter(function (e) { return e.job_id === job.id; });
+  var lastEv = evs[0];
+  el.innerHTML = stale +
+    '<div class="big">#' + esc(job.id) + " · item " + esc(job.item_id) + " · " + esc(job.phase) + "</div>" +
+    "<dl style=\"margin-top:8px\">" +
+    "<dt>attempt</dt><dd>" + esc(job.attempt) + "</dd>" +
+    "<dt>running for</dt><dd>" + esc(dur(now - job.started_at)) + " <span class=\"muted\">(since " + esc(when(job.started_at)) + ")</span></dd>" +
+    (job.branch ? "<dt>branch</dt><dd class=\"mono\">" + esc(job.branch) + "</dd>" : "") +
+    (lastEv ? "<dt>latest</dt><dd>" + describe(lastEv) + " <span class=\"muted\">" + esc(ago(lastEv.ts)) + "</span></dd>" : "") +
+    "</dl>";
+}
+
+function renderUsage(u, now) {
+  var el = $("usage");
+  if (!u || typeof u !== "object") { el.innerHTML = '<div class="empty">No usage reported yet</div>'; return; }
+  var wins = u.unifiedWindows || {};
+  var names = Object.keys(wins);
+  var html = "";
+  names.forEach(function (k) {
+    var w = wins[k] || {};
+    var pct = Math.round(Number(w.utilization || 0) * 100);
+    var level = pct >= 95 ? "critical" : pct >= 80 ? "warning" : "";
+    var label = k.replace(/_/g, " ");
+    html += '<div class="meter"><div class="row"><span>' + esc(label) + (level ? ' <span class="' + (level === "critical" ? "bad" : "warn") + '">⚠ ' + (level === "critical" ? "near limit" : "high") + "</span>" : "") +
+      '</span><span class="value">' + pct + "%</span></div>" +
+      '<div class="track" role="progressbar" aria-label="' + esc(label) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><div class="fill ' + level + '" style="width:' + Math.min(100, Math.max(0, pct)) + '%"></div></div>' +
+      (w.resetsAt ? '<div class="muted" style="font-size:12px">resets ' + esc(when(w.resetsAt * 1000)) + " (in " + esc(dur(w.resetsAt * 1000 - now)) + ")</div>" : "") +
+      "</div>";
+  });
+  if (!names.length) html += '<div class="empty">No usage windows reported</div>';
+  var extra = u.isUsingOverage ? '<span class="bad">✕ IN USE</span>'
+    : (u.overageStatus === "rejected" || u.overageStatus === "disabled") ? '<span class="ok">✓ off</span>'
+    : '<span class="warn">' + esc(u.overageStatus || "unknown") + "</span>";
+  html += "<dl><dt>status</dt><dd>" + esc(u.status || "unknown") + "</dd><dt>extra usage</dt><dd>" + extra + "</dd>" +
+    (u.seen_at ? "<dt>as of</dt><dd>" + esc(ago(u.seen_at)) + "</dd>" : "") + "</dl>";
+  el.innerHTML = html;
+}
+
+function renderJobs(jobs, now) {
+  var el = $("jobs");
+  if (!jobs.length) { el.innerHTML = '<div class="empty">No jobs yet</div>'; return; }
+  var rows = jobs.map(function (j) {
+    var took = j.ended_at ? dur(j.ended_at - j.started_at) : j.status === "running" ? dur(now - j.started_at) + "…" : "–";
+    var why = j.failure || "";
+    return "<tr><td class=\"num\">" + esc(j.id) + "</td><td>" + esc(j.item_id) + "</td><td class=\"num\">" + esc(j.attempt) +
+      "</td><td>" + badge(j.status) + "</td><td>" + esc(j.phase) + "</td><td class=\"num\">" + esc(when(j.started_at)) +
+      "</td><td class=\"num\">" + esc(took) + "</td><td class=\"num\">" + esc(j.turns) + "</td><td class=\"num\">$" + Number(j.cost_usd || 0).toFixed(2) +
+      "</td><td class=\"why\" title=\"" + esc(why) + "\">" + esc(firstLine(why, 200)) + (j.commit_sha ? '<span class="mono">' + esc(String(j.commit_sha).slice(0, 8)) + "</span>" : "") + "</td></tr>";
+  }).join("");
+  el.innerHTML = "<table><thead><tr><th>job</th><th>item</th><th>try</th><th>status</th><th>phase</th><th>started</th><th>took</th><th>turns</th><th>cost*</th><th>failure / commit</th></tr></thead><tbody>" +
+    rows + '</tbody></table><div class="muted" style="font-size:12px;margin-top:6px">* API-equivalent estimate; covered by the subscription</div>';
+}
+
+function renderEvents(events) {
+  var el = $("events");
+  if (!events.length) { el.innerHTML = '<div class="empty">No events yet</div>'; return; }
+  el.innerHTML = "<table><tbody>" + events.map(function (e) {
+    return '<tr><td class="mono muted" title="' + esc(new Date(e.ts).toLocaleString()) + '">' + esc(clock(e.ts)) + '</td><td class="mono muted">' + (e.job_id != null ? "#" + esc(e.job_id) : "") +
+      '</td><td class="kind mono">' + esc(e.kind) + '</td><td class="desc">' + describe(e) + "</td></tr>";
+  }).join("") + "</tbody></table>";
+}
+
+function poll() {
+  fetch("/api/state", { cache: "no-store" })
+    .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+    .then(function (s) { last = s; lastOk = Date.now(); lastError = null; })
+    .catch(function (e) { lastError = e && e.message ? e.message : String(e); })
+    .then(function () { try { render(); } catch (e) { console.error(e); } setTimeout(poll, POLL_MS); });
+}
+setInterval(function () { try { render(); } catch (e) { console.error(e); } }, 1000);
+poll();
+</script>
+</body>
+</html>
