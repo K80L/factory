@@ -4,6 +4,8 @@
 //                                 [--setup CMD] [--test CMD] [--extra-hosts h1,h2] [--no-network] [--no-push] [--no-survey]
 //   npm run project -- list
 //   npm run project -- pause <name>     stop starting work on it (current job finishes)
+//   npm run project -- pause <name> --after-current
+//                                       finish the items in its backlog, propose no more, then pause
 //   npm run project -- resume <name>
 //   npm run project -- remove <name>    unregister (the repo itself is untouched)
 //
@@ -45,7 +47,7 @@ function parse(argv: string[]): { pos: string[]; opts: Record<string, string | t
     if (valued.has(k)) {
       if (i + 1 >= argv.length) fail(`--${k} needs a value`);
       opts[k] = argv[++i];
-    } else if (['no-network', 'no-survey', 'no-push'].includes(k)) opts[k] = true;
+    } else if (['no-network', 'no-survey', 'no-push', 'after-current'].includes(k)) opts[k] = true;
     else fail(`unknown option ${a}`);
   }
   return { pos, opts };
@@ -235,15 +237,22 @@ function list(): void {
       counts[st] = (counts[st] ?? 0) + 1;
     }
     const summary = Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') || 'no items yet';
-    console.log(`${p.name}${p.paused ? '  [paused]' : ''}\n  ${p.root} → ${p.main}\n  ${summary}\n  ${p.about.split('\n')[0].slice(0, 120)}`);
+    console.log(`${p.name}${p.paused ? '  [paused]' : p.windDown ? '  [winding down]' : ''}\n  ${p.root} → ${p.main}\n  ${summary}\n  ${p.about.split('\n')[0].slice(0, 120)}`);
   }
   db?.close();
 }
 
-function setPaused(name: string | undefined, paused: boolean): void {
-  if (!name) fail(`usage: project ${paused ? 'pause' : 'resume'} <name>`);
+function setPaused(name: string | undefined, paused: boolean, afterCurrent = false): void {
+  if (!name) fail(`usage: project ${paused ? 'pause <name> [--after-current]' : 'resume <name>'}`);
   if (!fs.existsSync(path.join(projectDir(name), 'project.json'))) fail(`no project named ${name}`);
   const f = readProjectFile(name);
+  delete f.wind_down;
+  if (paused && afterCurrent) {
+    f.wind_down = true;
+    writeProjectFile(f);
+    console.log(`${name} is winding down: no new items are proposed; the factory finishes the ones in its backlog (merged, or out of attempts), then pauses it`);
+    return;
+  }
   f.paused = paused;
   writeProjectFile(f);
   console.log(`${name} ${paused ? 'paused: no new work starts on it (a job already running finishes)' : 'resumed'}`);
@@ -269,7 +278,7 @@ switch (cmd) {
     list();
     break;
   case 'pause':
-    setPaused(pos[0], true);
+    setPaused(pos[0], true, !!opts['after-current']);
     break;
   case 'resume':
     setPaused(pos[0], false);

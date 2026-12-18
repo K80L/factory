@@ -376,16 +376,21 @@ test('engine gate: a job that breaks src/engine is rejected', () => {
   assert.match(job.failure ?? '', /gate "engine" failed[\s\S]*exited 3/);
 });
 
-test('engine rollback: three failures with a new engine pin the built-in prompts and do not count', () => {
-  const s = sandbox('badwork,badwork,badwork,good', { engine: MARK_ENGINE });
+test('engine rollback: three failures across items with a new engine pin the built-in prompts and do not count', () => {
+  const s = sandbox('badwork,badwork,badwork,badwork,good', { engine: MARK_ENGINE });
+  fs.writeFileSync(path.join(s.root, 'backlog/901-hello-again.md'), ITEM.replace('id: 900', 'id: 901').replace('title: Hello', 'title: Hello again'));
+  fs.writeFileSync(path.join(s.root, 'holdout/901-hello-again.test.ts'), HIDDEN);
+  execFileSync('git', ['add', '-A'], { cwd: s.root });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'item 901'], { cwd: s.root });
   const r = s.run(['--until-idle']);
   assert.equal(r.code, 0, r.out);
   const db = s.db();
   const jobs = db.jobs();
-  assert.deepEqual(jobs.map((j) => j.status), ['aborted', 'aborted', 'aborted', 'merged']);
-  assert.match(jobs[0].failure ?? '', /engine rolled back/);
+  // Three failures on 900 alone blame the item, not the engine; the fourth (on 901) tips it.
+  assert.deepEqual(jobs.slice(0, 5).map((j) => `${j.item_id}:${j.status}`), ['900:failed', '900:aborted', '900:aborted', '901:aborted', '900:merged']);
+  assert.match(jobs[1].failure ?? '', /engine rolled back/);
   assert.equal(db.getState('engine_pinned'), 'fallback');
-  assert.match(fs.readFileSync(path.join(s.state, 'prompt-4.txt'), 'utf8'), /You are the builder/);
+  assert.match(fs.readFileSync(path.join(s.state, 'prompt-5.txt'), 'utf8'), /You are the builder/);
   assert.equal(db.recentEvents(50, undefined, 'engine_rollback').length, 1);
 });
 
@@ -662,4 +667,88 @@ test('projects: a project path can be ~/... and overridden per machine', () => {
   const r = s.run(['--until-idle'], { FACTORY_ROOTS_FILE: roots });
   assert.equal(r.code, 0, r.out);
   assert.equal(s.db().jobs()[0]?.status, 'merged', r.out);
+});
+
+// ── Machine roles ───────────────────────────────────────────────────────────
+
+/** A private repo for the sandbox, with a bare origin. */
+function withPrivate(s: Sandbox): { priv: string; bare: string; env: Record<string, string> } {
+  const priv = path.join(s.base, 'private');
+  fs.mkdirSync(priv);
+  execFileSync('git', ['init', '-q', '-b', 'main', priv]);
+  fs.cpSync(path.join(s.root, 'holdout'), path.join(priv, 'holdout'), { recursive: true });
+  git(priv, 'add', '-A');
+  git(priv, 'commit', '-q', '--allow-empty', '-m', 'init');
+  const bare = withOrigin(s, priv, 'private.git');
+  return { priv, bare, env: { FACTORY_PRIVATE_DIR: priv, FACTORY_PROJECTS_DIR: path.join(priv, 'projects') } };
+}
+
+test('machine roles: a machine runs only its projects, not the factory itself', () => {
+  const s = sandbox('good', {});
+  const side = sideProject(s, { items: true });
+  const role = path.join(s.base, 'machine.json');
+  fs.writeFileSync(role, JSON.stringify({ name: 'air', self: false, projects: ['side'] }));
+  const r = s.run(['--until-idle'], { FACTORY_MACHINE_FILE: role });
+  assert.equal(r.code, 0, r.out);
+  const jobs = s.db().jobs();
+  assert.deepEqual(jobs.map((j) => j.item_id), ['side:001'], r.out);
+  assert.match(r.out, /on air: side/);
+  void side;
+});
+
+test('machine roles: a factory refuses work another machine has claimed, and releases its claim on stop', () => {
+  const s = sandbox('good');
+  const { priv, bare, env } = withPrivate(s);
+  // Another machine claimed the factory itself, and pushed that claim.
+  const other = path.join(s.base, 'laptop2-private');
+  execFileSync('git', ['clone', '-q', bare, other]);
+  fs.mkdirSync(path.join(other, 'machines'));
+  fs.writeFileSync(path.join(other, 'machines/studio.json'), JSON.stringify({ machine: 'studio', host: 'studio', self: true, projects: [], pid: 1, since: '2026-12-18T00:00:00Z' }));
+  git(other, 'add', '-A');
+  git(other, 'commit', '-q', '-m', 'claim');
+  git(other, 'push', '-q', 'origin', 'main');
+  const role = path.join(s.base, 'machine.json');
+  fs.writeFileSync(role, JSON.stringify({ name: 'air', self: true, projects: [] }));
+  const refused = s.run(['--until-idle'], { ...env, FACTORY_MACHINE_FILE: role });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /machine studio .* already runs: factory/);
+  assert.equal(s.db().jobs().length, 0);
+  assert.ok(!fs.existsSync(path.join(priv, 'machines/air.json')), 'no claim written when refused');
+
+  const took = s.run(['--until-idle', '--take-over'], { ...env, FACTORY_MACHINE_FILE: role });
+  assert.equal(took.code, 0, took.out);
+  assert.equal(s.db().jobs()[0]?.status, 'merged', took.out);
+  const files = git(bare, 'ls-tree', '-r', '--name-only', 'main').split('\n');
+  assert.ok(!files.includes('machines/studio.json') && !files.includes('machines/air.json'), `claims released and pushed: ${files}`);
+});
+
+test('machine roles: two machines writing the private repo are rebased, not paused', () => {
+  const s = sandbox('good', { noItems: true });
+  const { priv, bare, env } = withPrivate(s);
+  const other = path.join(s.base, 'laptop2-private');
+  execFileSync('git', ['clone', '-q', bare, other]);
+  fs.writeFileSync(path.join(other, 'from-laptop2.md'), 'x\n');
+  git(other, 'add', '-A');
+  git(other, 'commit', '-q', '-m', 'laptop 2');
+  git(other, 'push', '-q', 'origin', 'main');
+  fs.writeFileSync(path.join(priv, 'from-here.md'), 'y\n'); // committed by the factory's sync
+  const r = s.run(['--until-idle'], env);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(s.db().getState('paused_reason') ?? '', '', r.out);
+  const files = git(bare, 'ls-tree', '--name-only', 'main').split('\n');
+  assert.ok(files.includes('from-laptop2.md') && files.includes('from-here.md'), files.join(','));
+});
+
+test('projects: wind-down finishes the backlog, proposes nothing new, then pauses the project', () => {
+  const s = sandbox('good,good', { noItems: true });
+  const side = sideProject(s, { items: true });
+  const f = path.join(side.dir, 'project.json');
+  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), wind_down: true }));
+  const r = s.run(['--until-idle'], { FACTORY_SELF_BACKLOG: '0' });
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(s.db().jobs().map((j) => `${j.item_id}:${j.status}`), ['side:001:merged']);
+  const after = JSON.parse(fs.readFileSync(f, 'utf8'));
+  assert.equal(after.paused, true);
+  assert.equal(after.wind_down, undefined);
+  assert.match(r.out, /wound down/);
 });

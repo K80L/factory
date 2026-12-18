@@ -21,13 +21,15 @@ import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, tag, type Ctx
 import { builderPrompt, projectBuilderPrompt, type ProjectBrief } from './prompts.ts';
 import { selfShare } from './scorecard.ts';
 import { commitPrivate, currentBranch, syncBranch, type SyncResult } from './sync.ts';
-import { allProjects, branchPrefix, itemKey, projectBrief, splitKey, stateKey, type Project } from './project.ts';
+import { conflicts, describeRole, dropClaim, machineRole, runs, writeClaim, type MachineRole } from './machine.ts';
+import { allProjects, branchPrefix, itemKey, projectBrief, readProjectFile, splitKey, stateKey, writeProjectFile, type Project } from './project.ts';
 import { enginePrompt, markEngineGood, maybeRollback } from './engine.ts';
 import { commitAll, createWorktree, fastForwardMain, git, headSha, rebaseOnto, removeWorktree } from './git.ts';
 
 const argv = new Set(process.argv.slice(2));
 const ONCE = argv.has('--once');
 const UNTIL_IDLE = argv.has('--until-idle');
+const TAKE_OVER = argv.has('--take-over');
 const RESET_PROPOSALS = argv.has('--reset-proposals');
 
 type JobOutcome = 'merged' | 'failed' | 'limited' | 'errored' | 'billing' | 'aborted';
@@ -72,6 +74,7 @@ function log(msg: string): void {
 class Factory {
   db: FactoryDb;
   consecutiveErrors = 0;
+  claimed = false;
 
   constructor() {
     this.db = new FactoryDb(config.dbPath);
@@ -92,15 +95,43 @@ class Factory {
     }
   }
 
-  /** The registered projects, re-read each round so `project add` takes effect without a restart. */
+  role: MachineRole = machineRole();
+
+  /**
+   * The projects this machine runs (its role), re-read each round so
+   * `project add` takes effect without a restart.
+   */
   projects(): Project[] {
+    return this.registered().filter((p) => runs(this.role, p.name, p.self));
+  }
+
+  /** Every project, including ones other machines run. */
+  registered(): Project[] {
     return allProjects((name, e) => {
+      if (!runs(this.role, name, false)) return; // another machine's project; its checkout may not be here
       const key = `bad_project:${name}`;
       if (this.db.getState(key) !== e.message) {
         this.db.setState(key, e.message);
         log(`project ${name} skipped: ${e.message}`);
       }
     });
+  }
+
+  /** Projects winding down that have nothing left to build are paused. */
+  windDown(projects: Project[]): void {
+    for (const p of projects.filter((x) => !x.self && x.windDown && !x.paused)) {
+      let pending: BacklogItem | undefined;
+      try {
+        pending = pickNext(this.db, loadBacklog(p.backlogDir, p.holdoutDir), config.maxAttempts, (i) => itemKey(p, i));
+      } catch {}
+      if (pending) continue;
+      const f = readProjectFile(p.name);
+      delete f.wind_down;
+      writeProjectFile({ ...f, paused: true });
+      p.paused = true;
+      this.db.event('project_paused', { project: p.name, reason: 'wound down: no items left' });
+      log(`[${p.name}] wound down: its items are done, so it is paused (npm run project -- resume ${p.name})`);
+    }
   }
 
   /** Pause when a subscription window is past the configured share. */
@@ -442,7 +473,7 @@ class Factory {
       const pb = await currentBranch(config.privateDir);
       if (pb) {
         await commitPrivate(config.privateDir, `Factory state from ${os.hostname().split('.')[0]}`);
-        const r = await syncBranch(config.privateDir, pb, { push: true });
+        const r = await syncBranch(config.privateDir, pb, { push: true, rebase: true });
         report('private', r);
         if (r.state === 'diverged') return this.pause(Date.now() + 30 * 60_000, `private repo: ${r.detail}`);
       }
@@ -494,8 +525,29 @@ class Factory {
         this.hardStop(stopReason);
         return;
       }
-      const others = this.projects().filter((p) => !p.self);
-      log(`factory up (plan: ${auth.plan}, pid ${process.pid})${others.length ? `; projects: factory, ${others.map((p) => p.name + (p.paused ? ' (paused)' : '')).join(', ')}` : ''}`);
+      // Machine roles: refuse to work on what another machine has claimed.
+      await this.sync(this.projects());
+      const names = this.registered().filter((p) => !p.self).map((p) => p.name);
+      const clash = conflicts(this.role, names);
+      if (clash.length && TAKE_OVER) {
+        for (const c of clash) {
+          dropClaim(c.machine);
+          log(`took over from ${c.machine}: ${c.what.join(', ')}`);
+        }
+      } else if (clash.length) {
+        stopReason = 'another machine has claimed this work';
+        for (const c of clash) {
+          log(`machine ${c.machine} (${c.host}, since ${c.since}) already runs: ${c.what.join(', ')}`);
+        }
+        log(`change ${config.machineFile} so the machines don't overlap; if ${clash.map((c) => c.machine).join(', ')} isn't really running, start with --take-over`);
+        this.claimed = false;
+        process.exitCode = 1;
+        return;
+      }
+      this.claimed = writeClaim(this.role, true);
+      if (this.claimed) await this.sync(this.projects());
+      const mine = this.projects();
+      log(`factory up (plan: ${auth.plan}, pid ${process.pid}) on ${describeRole(this.role)}; projects: ${mine.map((p) => p.name + (p.paused ? ' (paused)' : p.windDown ? ' (winding down)' : '')).join(', ') || 'none'}`);
 
       while (true) {
         if (stopRequested()) {
@@ -512,8 +564,9 @@ class Factory {
           await wait(Math.min(pausedUntil - Date.now(), 60_000));
           continue;
         }
+        await this.sync(this.projects());
         const all = this.projects();
-        await this.sync(all);
+        this.windDown(all);
         if (Number(db.getState('paused_until') ?? 0) > Date.now()) continue;
         // The 20% rule: while another project is active, the factory's own
         // work waits once its share of the week's usage reaches the cap. It
@@ -616,7 +669,8 @@ class Factory {
         }
       }
     } finally {
-      await this.sync(this.projects()); // push the last merge
+      if (this.claimed) writeClaim(this.role, false);
+      await this.sync(this.projects()); // push the last merge (and the released claim)
       clearInterval(heartbeat);
       this.setPhase('stopped');
       db.setState('heartbeat', null);

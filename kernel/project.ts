@@ -40,6 +40,7 @@ export interface Project {
   stack: string;
   paused: boolean;
   push: boolean;
+  windDown: boolean;
 }
 
 /** What project.json holds. Everything else is derived. */
@@ -60,6 +61,8 @@ export interface ProjectFile {
   paused?: boolean;
   /** Push the main branch to origin after each merge (pull before each round). */
   push?: boolean;
+  /** Finish the items already in the backlog, propose no new ones, then pause. */
+  wind_down?: boolean;
   added_at?: string;
 }
 
@@ -98,6 +101,7 @@ export function selfProject(): Project {
     stack: 'Node 24, TypeScript by type stripping, no dependencies',
     paused: false,
     push: true,
+    windDown: false,
   };
 }
 
@@ -146,6 +150,7 @@ export function fromFile(f: ProjectFile): Project {
     stack: f.stack ?? '',
     paused: f.paused === true,
     push: f.push === true,
+    windDown: f.wind_down === true,
   };
 }
 

@@ -48,6 +48,7 @@ export const tag = (p: Project): { project?: string } => (p.self ? {} : { projec
 export function shouldPropose(db: FactoryDb, p: Project = selfProject()): { ok: boolean; reason: string } {
   if (!config.selfBacklog) return { ok: false, reason: 'self-written backlog is off (FACTORY_SELF_BACKLOG=0)' };
   if (p.paused) return { ok: false, reason: 'project is paused' };
+  if (p.windDown) return { ok: false, reason: 'winding down: finishing the items it has, then pausing' };
   const streak = Number(db.getState(stateKey(p, 'proposal_streak')) ?? 0);
   if (streak >= config.proposalHaltStreak) {
     return { ok: false, reason: `halted: the last ${streak} factory-written items ended stuck or parked (reset with --reset-proposals)` };

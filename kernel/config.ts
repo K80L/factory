@@ -33,6 +33,8 @@ export const config = {
   projectsDir: env.FACTORY_PROJECTS_DIR || (hasPrivate ? path.join(privateDir, 'projects') : path.join(os.homedir(), '.factory', 'projects')),
   // Per-machine overrides of project paths: { "<name>": "/path/to/checkout" }.
   rootsFile: env.FACTORY_ROOTS_FILE || path.join(os.homedir(), '.factory', 'roots.json'),
+  // This machine's role: which projects it runs (see kernel/machine.ts).
+  machineFile: env.FACTORY_MACHINE_FILE || path.join(os.homedir(), '.factory', 'machine.json'),
   // Pull before each round and push after merges and new hidden checks, for
   // repos that have an "origin" remote. FACTORY_SYNC=0 turns it off.
   sync: env.FACTORY_SYNC !== '0',

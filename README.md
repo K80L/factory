@@ -96,10 +96,18 @@ npm run factory
 ```
 
 - **Sync is built in.** Before each round, the factory pulls the factory repo, `private/`, and every project with `"push": true` in its `project.json` (fast-forward only). After a merge or new hidden checks, it pushes. Your own edits under `private/` (a charter, say) are committed and pushed for you too. If a branch and its origin have both moved, the factory pauses and says so instead of merging. If `kernel/` changed upstream, restart it to run the new kernel. Turn sync off with `FACTORY_SYNC=0`.
-- **Run one factory at a time.** Work on the code and pull from any machine, but run the loop on one. Two at once would compete for the same backlog numbers. The divergence check catches that, but it's not a lock.
+- **Machine roles: several factories, different work.** Each machine says what it runs in `~/.factory/machine.json`:
+
+  ```json
+  { "name": "studio", "self": true, "projects": ["cookbook"] }
+  ```
+
+  `self` means work on the factory itself (give that to one machine only). `projects` is a list of project names, or `"all"`. With no file, a machine runs everything. A running factory records its role in `private/machines/<name>.json` and removes it when it stops. A factory won't start if another machine has claimed the factory itself or one of its projects. If that machine crashed and left its claim behind, start with `npm run factory -- --take-over`. The private repo is rebased when two machines write to it, because each machine writes only its own files. `npm run doctor` shows the role and any overlap.
 - **Project paths** are stored as `~/projects/...`. If a checkout lives elsewhere on a machine, map it in `~/.factory/roots.json`: `{"cookbook": "/path/to/cookbook"}`.
 - **Each machine is billed to whoever is logged in to Claude Code there.** The billing guard and the 80% headroom apply per account. Job history (`.factory/factory.db`) stays on each machine, so the scorecard and the 20% cap count local work only.
 - **Pushing a project pushes its main branch.** If the project deploys from main, every merge goes live.
+
+To stop a project at a good point, run `npm run project -- pause <name> --after-current`. The factory stops proposing new items for it, finishes the items already in its backlog (each one merges or runs out of attempts), then pauses it. `npm run project -- resume <name>` starts it again.
 
 ## How it improves itself
 

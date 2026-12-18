@@ -176,6 +176,8 @@ export async function maybeRollback(db: FactoryDb, n = 3, root = config.root): P
     .prepare(`select * from jobs where status in ('failed', 'merged') order by id desc limit ?`)
     .all(n) as unknown as { id: number; status: string; failure: string | null; item_id: string }[];
   if (recent.length < n || recent.some((j) => j.status !== 'failed')) return null;
+  // All on one item: the item (or its hidden checks) is the likelier problem, not the engine.
+  if (new Set(recent.map((j) => j.item_id)).size < 2) return null;
   const versions = recent.map((j) => {
     const e = db.recentEvents(20, j.id, 'engine').find((x) => JSON.parse(x.data).op === 'builder');
     const d = e ? JSON.parse(e.data) : null;

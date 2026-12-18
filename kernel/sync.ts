@@ -24,7 +24,7 @@ async function hasOrigin(dir: string): Promise<boolean> {
 }
 
 /** Brings `branch` in line with origin: fetch, then fast-forward or push. Never merges or forces. */
-export async function syncBranch(dir: string, branch: string, opts: { push?: boolean } = {}): Promise<SyncResult> {
+export async function syncBranch(dir: string, branch: string, opts: { push?: boolean; rebase?: boolean } = {}): Promise<SyncResult> {
   if (!fs.existsSync(path.join(dir, '.git')) || !(await hasOrigin(dir))) return { state: 'none', detail: 'no origin remote' };
   const f = await run('git', ['fetch', '-q', 'origin', branch], { cwd: dir, timeoutMs: 60_000 });
   const remoteExists = f.code === 0;
@@ -52,6 +52,20 @@ export async function syncBranch(dir: string, branch: string, opts: { push?: boo
     const p = await run('git', ['push', '-q', 'origin', `refs/heads/${branch}:refs/heads/${branch}`], { cwd: dir, timeoutMs: 120_000 });
     return p.code === 0
       ? { state: 'pushed', detail: `pushed ${branch} (${local.slice(0, 8)})` }
+      : { state: 'error', detail: `push failed: ${p.stderr.trim().slice(0, 300)}` };
+  }
+  if (opts.rebase && (await git(['rev-parse', '--abbrev-ref', 'HEAD'], dir, true)) === branch) {
+    // Machines write separate files here (their own projects and claims), so replaying
+    // ours on top of theirs is safe; a real conflict still stops.
+    const rb = await run('git', [...IDENTITY, 'rebase', '-q', remote], { cwd: dir });
+    if (rb.code !== 0) {
+      await run('git', ['rebase', '--abort'], { cwd: dir });
+      return { state: 'diverged', detail: `${branch} and origin/${branch} conflict: ${(rb.stderr || rb.stdout).trim().slice(0, 300)}` };
+    }
+    if (!opts.push) return { state: 'pulled', detail: `rebased ${branch} onto origin` };
+    const p = await run('git', ['push', '-q', 'origin', `refs/heads/${branch}:refs/heads/${branch}`], { cwd: dir, timeoutMs: 120_000 });
+    return p.code === 0
+      ? { state: 'pushed', detail: `rebased onto origin and pushed ${branch}` }
       : { state: 'error', detail: `push failed: ${p.stderr.trim().slice(0, 300)}` };
   }
   return { state: 'diverged', detail: `${branch} and origin/${branch} have both moved (another machine ran the factory?). Reconcile them by hand, then restart.` };

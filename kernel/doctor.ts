@@ -7,6 +7,7 @@ import { authGuard } from './agent.ts';
 import { git } from './git.ts';
 import { run } from './proc.ts';
 import { readProjectFile, registeredProjects, resolveRoot } from './project.ts';
+import { conflicts, describeRole, machineRole } from './machine.ts';
 
 type Level = 'ok' | 'warn' | 'fail';
 const results: { level: Level; what: string; fix?: string }[] = [];
@@ -50,6 +51,15 @@ for (const p of registeredProjects((n, e) => {
   add('warn', `project ${n}: ${e.message}`, raw ? `clone it to ${resolveRoot(n, raw)}, or map it in ${config.rootsFile}: {"${n}": "/path/to/checkout"}` : undefined);
 })) {
   add('ok', `project ${p.name} at ${p.root}${p.push ? ' (pushes to origin)' : ''}`);
+}
+
+try {
+  const role = machineRole();
+  add(role.configured ? 'ok' : 'warn', `machine role ${describeRole(role)}`, role.configured ? undefined : `to run only some projects here, write ${config.machineFile}: {"name": "${role.name}", "self": true, "projects": ["..."]}`);
+  const names = registeredProjects(() => {}).map((p) => p.name);
+  for (const c of conflicts(role, names)) add('warn', `machine ${c.machine} (${c.host}) has claimed ${c.what.join(', ')} since ${c.since}`, 'the factory will refuse to start here until the roles stop overlapping (or start it with --take-over if that machine is not running)');
+} catch (e) {
+  add('fail', (e as Error).message);
 }
 
 if (fs.existsSync(config.stopFile)) add('warn', `STOP file: ${fs.readFileSync(config.stopFile, 'utf8').trim()}`, `rm ${path.relative(process.cwd(), config.stopFile)} once you've dealt with it`);
