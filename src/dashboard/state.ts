@@ -74,14 +74,15 @@ function state(db: FactoryDb, key: string): string | undefined {
 }
 
 /** Copy of a JSON value with long strings, arrays and objects cut down. */
-export function shrink(value: unknown, maxStr: number, depth = 0): unknown {
+export function shrink(value: unknown, maxStr: number, depth = 0, capItems = true): unknown {
   if (typeof value === 'string') return value.length > maxStr ? `${value.slice(0, maxStr)}…` : value;
   if (value === null || typeof value !== 'object') return value;
-  const maxItems = Math.max(3, Math.floor(maxStr / 10));
-  if (depth >= 6) return Array.isArray(value) ? [] : {};
-  if (Array.isArray(value)) return value.slice(0, maxItems).map((v) => shrink(v, maxStr, depth + 1));
+  const maxItems = capItems ? Math.max(3, Math.floor(maxStr / 10)) : Infinity;
+  const squeezed = maxStr < 600;
+  if (depth >= 6 && squeezed) return Array.isArray(value) ? [] : {};
+  if (Array.isArray(value)) return value.slice(0, maxItems).map((v) => shrink(v, maxStr, depth + 1, capItems));
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value).slice(0, maxItems)) out[k.slice(0, 100)] = shrink(v, maxStr, depth + 1);
+  for (const [k, v] of Object.entries(value).slice(0, maxItems)) out[squeezed ? k.slice(0, 100) : k] = shrink(v, maxStr, depth + 1, capItems);
   return out;
 }
 
@@ -122,7 +123,7 @@ export function serializeState(s: DashboardState, maxBytes = MAX_BYTES): string 
   for (const maxStr of [600, 240, 80, 24]) {
     const body = JSON.stringify({
       factory: s.factory,
-      usage: shrink(s.usage, maxStr),
+      usage: shrink(s.usage, maxStr, 0, false),
       jobs: jobs.map((j) => trimJob(j, maxStr)),
       events: events.map((e) => ({ ...e, data: shrink(e.data, maxStr) })),
     });
@@ -134,7 +135,7 @@ export function serializeState(s: DashboardState, maxBytes = MAX_BYTES): string 
     else jobs = jobs.slice(0, Math.floor(jobs.length / 2));
     const body = JSON.stringify({
       factory: s.factory,
-      usage: shrink(s.usage, 24),
+      usage: shrink(s.usage, 24, 0, false),
       jobs: jobs.map((j) => trimJob(j, 24)),
       events: events.map((e) => ({ ...e, data: shrink(e.data, 24) })),
     });
