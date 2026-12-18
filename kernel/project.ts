@@ -30,6 +30,7 @@ export interface Project {
   cacheDir: string | null; // package caches, writable from the jail
   protectedPaths: string[];
   writablePaths: string[] | null; // null: any path that isn't protected
+  appendOnlyPaths: string[]; // new files may be added here; existing ones never change (e.g. applied migrations)
   setup: string | null; // shell command that installs dependencies in a fresh checkout
   test: string | null; // shell command that runs the project's tests (self: node --test discovery)
   network: boolean; // package registries reachable from builds and builder sessions
@@ -50,6 +51,8 @@ export interface ProjectFile {
   /** Extra HTTPS hosts beyond the package registries (for example a tool's binary downloads). Human-set. */
   extra_hosts?: string[];
   protected: string[];
+  /** Directories where new files may be added but existing ones never change. */
+  append_only?: string[];
   about: string;
   stack: string;
   paused?: boolean;
@@ -82,6 +85,7 @@ export function selfProject(): Project {
     cacheDir: null,
     protectedPaths: config.protectedPaths,
     writablePaths: config.writablePaths,
+    appendOnlyPaths: [],
     setup: null,
     test: null,
     network: false,
@@ -110,6 +114,7 @@ export function fromFile(f: ProjectFile): Project {
     cacheDir: path.join(config.cacheDir, f.name),
     protectedPaths: [...new Set([...DEFAULT_PROTECTED, ...(f.protected ?? [])])],
     writablePaths: null,
+    appendOnlyPaths: (f.append_only ?? []).map((x) => (x.endsWith('/') ? x : `${x}/`)),
     setup: f.setup || null,
     test: f.test || null,
     network: f.network !== false,
@@ -204,6 +209,7 @@ export function projectBrief(p: Project): Record<string, unknown> {
     setup: p.setup,
     test: p.test,
     protected: p.protectedPaths,
+    appendOnly: p.appendOnlyPaths,
     writable: p.writablePaths,
     network: p.network,
     registries: p.allowHosts,

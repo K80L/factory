@@ -397,6 +397,8 @@ function sideProject(s: Sandbox, opts: { items?: boolean; protect?: string[] } =
   fs.mkdirSync(path.join(root, 'lib'), { recursive: true });
   fs.writeFileSync(path.join(root, 'README.md'), '# side\nA side project.\n');
   fs.writeFileSync(path.join(root, 'lib/util.js'), 'export const one = 1;\n');
+  fs.mkdirSync(path.join(root, 'db/migrations'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'db/migrations/001_init.sql'), 'create table a(id int);\n');
   const g = (...a: string[]) => execFileSync('git', a, { cwd: root, stdio: 'pipe' });
   g('init', '-q', '-b', 'main');
   g('add', '-A');
@@ -406,7 +408,7 @@ function sideProject(s: Sandbox, opts: { items?: boolean; protect?: string[] } =
   fs.mkdirSync(path.join(dir, 'holdout'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'project.json'), JSON.stringify({
     name: 'side', root, main: 'main', setup: 'echo installed > .setup-ran', test: 'node --test', network: true,
-    protected: opts.protect ?? [], about: 'A side project for kernel tests.', stack: 'Node, JavaScript',
+    protected: opts.protect ?? [], append_only: ['db/migrations/'], about: 'A side project for kernel tests.', stack: 'Node, JavaScript',
   }));
   fs.writeFileSync(path.join(dir, 'charter.md'), '# side\nBuild small useful commands.\n');
   if (opts.items) {
@@ -554,3 +556,19 @@ test('scorecard: computed from the database', () => {
   assert.equal(by.first_try.value, '1 of 1 (100%)');
   assert.equal(card.selfShare.share, 0, 'all usage went to side');
 });
+
+for (const [scenario, ok] of [['addmig', true], ['editmig', false]] as const) {
+  test(`projects: add-only paths accept new files and reject edits (${scenario})`, () => {
+    const s = sandbox(scenario, { noItems: true });
+    const side = sideProject(s, { items: true });
+    s.run(['--once']);
+    const [job] = s.db().jobs();
+    if (ok) {
+      assert.equal(job.status, 'merged', job.failure ?? '');
+      assert.ok(onMain(side.root, 'db/migrations/002_add.sql'));
+    } else {
+      assert.equal(job.status, 'failed');
+      assert.match(job.failure ?? '', /scope.*db\/migrations\/001_init\.sql/s);
+    }
+  });
+}

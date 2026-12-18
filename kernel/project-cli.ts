@@ -67,6 +67,7 @@ interface Survey {
   setup: string;
   test: string;
   protected: string[];
+  append_only?: string[];
   charter: string;
 }
 
@@ -176,7 +177,10 @@ async function add(pos: string[], opts: Record<string, string | true>): Promise<
       f.stack = s.stack.trim();
       if (!opts.setup) f.setup = s.setup.trim() || null;
       if (!opts.test) f.test = s.test.trim() || null;
-      f.protected = (s.protected ?? []).map((x) => x.trim().replace(/^\.?\//, '')).filter((x) => x && !DEFAULT_PROTECTED.includes(x));
+      const clean = (xs: string[] | undefined) => (xs ?? []).map((x) => x.trim().replace(/^\.?\//, '')).filter(Boolean);
+      f.append_only = clean(s.append_only).map((x) => (x.endsWith('/') ? x : `${x}/`));
+      // Lockfiles and manifests must stay editable, or no dependency can be added.
+      f.protected = clean(s.protected).filter((x) => !DEFAULT_PROTECTED.includes(x) && !f.append_only!.includes(x) && !/(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|package\.json|Cargo\.(toml|lock)|go\.(mod|sum)|poetry\.lock|uv\.lock|requirements[^/]*\.txt|pyproject\.toml)$/.test(x));
       charter = s.charter.trim() + '\n';
     }
     if (opts.goal) charter += `\n## The owner's request\n\n${opts.goal}\n`;
@@ -201,7 +205,7 @@ added project ${name}
   setup     ${f.setup ?? '(none)'}${v.setup !== 'none' ? `  [${v.setup}]` : ''}
   tests     ${f.test ?? '(none)'}${v.test === 'ok' ? '  [ok]' : ''}
   network   ${f.network ? `package registries only${f.extra_hosts?.length ? `, plus ${f.extra_hosts.join(', ')}` : ''}` : 'none'}
-  protected ${[...DEFAULT_PROTECTED, ...f.protected].join(', ')}
+  protected ${[...DEFAULT_PROTECTED, ...f.protected].join(', ')}${f.append_only?.length ? `\n  add-only  ${f.append_only.join(', ')} (new files only)` : ''}
   charter   ${path.join(dir, 'charter.md')}
   settings  ${path.join(dir, 'project.json')}`);
     if (warning) console.log(`\nwarning: ${warning}\n${v.detail ? v.detail.split('\n').slice(-15).join('\n') : ''}`);

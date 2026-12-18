@@ -62,6 +62,12 @@ export async function changedFiles(dir: string, base = 'main'): Promise<string[]
   return out ? out.split('\n') : [];
 }
 
+/** Changed files with their status letter (A added, M modified, D deleted, R renamed...). */
+export async function changedFileStatus(dir: string, base = 'main'): Promise<{ status: string; file: string }[]> {
+  const out = await git(['diff', '--name-status', '--no-renames', `${base}...HEAD`], dir);
+  return out ? out.split('\n').map((l) => { const [status, ...rest] = l.split('\t'); return { status: status[0], file: rest.join('\t') }; }) : [];
+}
+
 /** Rebase the worktree's branch onto base. Returns false (and aborts) on conflict. */
 export async function rebaseOnto(dir: string, base = 'main'): Promise<boolean> {
   const r = await run('git', [...IDENTITY, 'rebase', '-q', base], { cwd: dir });

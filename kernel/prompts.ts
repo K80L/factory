@@ -138,6 +138,7 @@ export interface ProjectBrief {
   setup: string | null;
   test: string | null;
   protected: string[];
+  appendOnly?: string[];
   writable: string[] | null;
   network: boolean;
   registries: string[];
@@ -179,7 +180,7 @@ ${environment(p)}
 
 # Rules
 - You are in a git worktree of ${p.name}'s repository. Start by reading its README and any CLAUDE.md or AGENTS.md, then the code around what you'll change. Follow the project's existing conventions, structure and style.
-- Never change ${p.protected.join(', ')}. A change there makes the job fail automatically.${p.writable ? ` Change files only under ${p.writable.join(', ')}.` : ''}
+- Never change ${p.protected.join(', ')}. A change there makes the job fail automatically.${p.appendOnly?.length ? ` Under ${p.appendOnly.join(', ')} you may add new files (for example a new migration) but never edit or delete existing ones.` : ''}${p.writable ? ` Change files only under ${p.writable.join(', ')}.` : ''}
 - ${p.network ? 'Add a dependency only when it clearly pays off, and add it with the project\'s package manager so the manifest and lockfile record it. The factory runs the setup command from a clean checkout, so anything you install by hand without recording it will be missing.' : 'There is no network access, so you can\'t add dependencies.'}
 - Hidden acceptance checks that you cannot see will exercise the Contract section exactly as written: command names, flags, output formats, field names, status codes. Follow it to the letter.
 - Add or update the project's own tests for what you build, in the project's test framework. Tests must execute the real code.
@@ -279,7 +280,8 @@ ${goal ? `# What the owner wants\n${goal}\n` : ''}
 - Read the README, docs, manifests (package.json, pyproject.toml, Cargo.toml, go.mod, ...), the source layout, the tests, and any CLAUDE.md or AGENTS.md.
 - Work out what the project is, who it's for, how far along it is, and what's missing or rough.
 - Work out how to install its dependencies from a fresh clone and how to run its tests, as shell commands run from the repository root. Prefer the project's own scripts (for example \`npm ci\` and \`npm test\`). For Python, create a virtualenv in .venv (\`python3 -m venv .venv && .venv/bin/pip install -e .\` or \`-r requirements.txt\`) and run tests through it. There is no network here, so you can't run installs; read the manifests instead. Leave setup or test empty if there's nothing to run.
-- List paths the factory must never change: secrets, deployment and infrastructure config, release tooling, applied database migrations, vendored code, generated files. (.git, .github, .claude, CLAUDE.md, AGENTS.md and .env are always protected.)
+- List paths the factory must never change: secrets, deployment and infrastructure config, release tooling, vendored code, generated files. (.git, .github, .claude, CLAUDE.md, AGENTS.md and .env are always protected.) Don't list lockfiles, manifests or example env files: features need to change them.
+- Separately, list append-only directories: where new files get added but existing ones must never change, such as database migration folders.
 - Write the charter: the document that steers what the factory builds next. Markdown, 300 to 900 words, with these sections:
   ## What it is (purpose and users, in plain words)
   ## Where it stands (what works, what's missing or weak)
@@ -298,8 +300,9 @@ export const SURVEY_SCHEMA = {
     setup: { type: 'string', description: 'shell command that installs dependencies in a fresh clone, or empty' },
     test: { type: 'string', description: 'shell command that runs the test suite and exits 0 when it passes, or empty' },
     protected: { type: 'array', items: { type: 'string' }, description: 'repository-relative paths the factory must never change; directories end with /' },
+    append_only: { type: 'array', items: { type: 'string' }, description: 'directories where new files may be added but existing ones never change (e.g. migrations), ending with /' },
     charter: { type: 'string', description: 'the charter in Markdown' },
   },
-  required: ['about', 'stack', 'setup', 'test', 'protected', 'charter'],
+  required: ['about', 'stack', 'setup', 'test', 'protected', 'append_only', 'charter'],
   additionalProperties: false,
 };

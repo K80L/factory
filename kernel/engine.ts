@@ -19,7 +19,7 @@
 //   { op: "examiner", itemText, outPath, feedback? }
 //   { op: "strengthen", itemText, currentChecks, survivors, subject, outPath, score }
 // Requests for another project (not the factory itself) also carry
-// `project`: {name, about, stack, setup, test, protected, writable, network,
+// `project`: {name, about, stack, setup, test, protected, appendOnly, writable, network,
 // registries} (see projectBrief in project.ts), and a proposer request's
 // charter is that project's charter.
 // Environment: FACTORY_ROOT (the factory checkout, read-only), FACTORY_DB (a

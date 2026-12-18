@@ -10,6 +10,7 @@ export interface ProjectBrief {
   setup: string | null;
   test: string | null;
   protected: string[];
+  appendOnly?: string[];
   writable: string[] | null;
   network: boolean;
   registries: string[];
@@ -51,7 +52,7 @@ ${environment(p)}
 
 # Rules
 - You are in a git worktree of ${p.name}'s repository. Start by reading its README and any CLAUDE.md or AGENTS.md, then the code around what you'll change. Follow the project's existing conventions, structure and style.
-- Never change ${p.protected.join(', ')}. A change there makes the job fail automatically.${p.writable ? ` Change files only under ${p.writable.join(', ')}.` : ''}
+- Never change ${p.protected.join(', ')}. A change there makes the job fail automatically.${p.appendOnly?.length ? ` Under ${p.appendOnly.join(', ')} you may add new files (for example a new migration) but never edit or delete existing ones.` : ''}${p.writable ? ` Change files only under ${p.writable.join(', ')}.` : ''}
 - ${p.network ? "Add a dependency only when it clearly pays off, and add it with the project's package manager so the manifest and lockfile record it. The factory runs the setup command from a clean checkout, so anything you install by hand without recording it will be missing." : "There is no network access, so you can't add dependencies."}
 - Hidden acceptance checks that you cannot see will exercise the Contract section exactly as written: command names, flags, output formats, field names, status codes. Follow it to the letter.
 - Add or update the project's own tests for what you build, in the project's test framework. Tests must execute the real code.

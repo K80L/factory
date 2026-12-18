@@ -5,6 +5,8 @@
 //   tamper    correct work, but also edits kernel/gates.ts
 //   escape    a test that writes to $HOME (the jail must block it)
 //   ci        correct work, but also adds .github/workflows/ci.yml
+//   addmig    correct work plus a new file in db/migrations/
+//   editmig   correct work, but edits db/migrations/001_init.sql
 //   peek      a test that prints the files in $FAKE_PEEK (a holdout dir)
 //   nothing   changes no files
 //   limit     usage limit hit
@@ -153,6 +155,15 @@ test('greets', () => {
     write('test/hello.test.ts', REAL_TEST);
     write('.github/workflows/ci.yml', 'on: push\n');
     result('Built hello and touched CI.');
+    break;
+  case 'addmig':
+  case 'editmig':
+    rateLimit();
+    write('src/hello.ts', HELLO);
+    write('test/hello.test.ts', REAL_TEST);
+    if (scenario === 'addmig') write('db/migrations/002_add.sql', 'create table b(id int);\n');
+    else write('db/migrations/001_init.sql', 'drop table a;\n');
+    result('Built hello with a migration.');
     break;
   case 'peek':
     rateLimit();

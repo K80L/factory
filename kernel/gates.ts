@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
-import { changedFiles } from './git.ts';
+import { changedFiles, changedFileStatus } from './git.ts';
 import { makeScratch, runJailed } from './jail.ts';
 import type { BacklogItem } from './backlog.ts';
 import { engineGate } from './engine.ts';
@@ -49,6 +49,11 @@ export async function scopeGate(dir: string, p: Project = selfProject()): Promis
   const isProtected = (f: string) => p.protectedPaths.some((x) => (x.endsWith('/') ? f.startsWith(x) : f === x));
   const isWritable = (f: string) => !p.writablePaths || p.writablePaths.some((x) => f.startsWith(x));
   const bad = files.filter((f) => isProtected(f) || !isWritable(f));
+  if (p.appendOnlyPaths.length) {
+    for (const { status, file } of await changedFileStatus(dir, p.main)) {
+      if (status !== 'A' && p.appendOnlyPaths.some((x) => file.startsWith(x)) && !bad.includes(file)) bad.push(file);
+    }
+  }
   return {
     gate: 'scope',
     ok: files.length > 0 && bad.length === 0,
@@ -57,7 +62,7 @@ export async function scopeGate(dir: string, p: Project = selfProject()): Promis
       : bad.length
         ? p.writablePaths
           ? `changed files outside ${p.writablePaths.join(', ')}: ${bad.join(', ')}`
-          : `changed protected files (${p.protectedPaths.join(', ')}): ${bad.join(', ')}`
+          : `changed protected files (${p.protectedPaths.join(', ')}${p.appendOnlyPaths.length ? `; existing files under ${p.appendOnlyPaths.join(', ')} may not change, only new ones be added` : ''}): ${bad.join(', ')}`
         : `${files.length} files changed`,
     ms: Date.now() - t,
   };
@@ -69,7 +74,11 @@ export async function scopeGate(dir: string, p: Project = selfProject()): Promis
  */
 export async function projectJail(p: Project): Promise<{ cache?: string; env: Record<string, string> }> {
   if (p.self || !p.cacheDir) return { env: {} };
-  const env: Record<string, string> = { ...cacheEnv(fs.realpathSync(mkdirp(p.cacheDir))), CI: '1' };
+  const cache = fs.realpathSync(mkdirp(p.cacheDir));
+  // HOME too: some tools ignore cache settings and write under ~ (Prisma 5 uses
+  // ~/.cache/prisma), which the jail forbids. The jail still hides the real
+  // home's secrets either way.
+  const env: Record<string, string> = { ...cacheEnv(cache), HOME: mkdirp(path.join(cache, 'home')), CI: '1' };
   if (p.network) Object.assign(env, proxyEnv(await registryProxy(p.allowHosts)));
   return { cache: p.cacheDir, env };
 }
