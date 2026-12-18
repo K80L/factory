@@ -3,13 +3,15 @@
 //  1. scope     – only writable paths changed, no protected path touched
 //  2. tests     – the repo's own tests pass (run jailed)
 //  3. holdout   – hidden acceptance checks for the item pass (run jailed)
-//  4. regression – hidden checks of every finished item still pass (run jailed)
+//  4. engine    – if src/engine changed, the new engine answers every request (run jailed)
+//  5. holdout / 6. regression as below
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
 import { changedFiles } from './git.ts';
 import { makeScratch, runJailed } from './jail.ts';
 import type { BacklogItem } from './backlog.ts';
+import { engineGate } from './engine.ts';
 
 export interface GateResult {
   gate: string;
@@ -156,7 +158,12 @@ export async function regressionGate(dir: string, done: BacklogItem[]): Promise<
 
 export async function runGates(dir: string, item: BacklogItem, onGate: (g: GateResult) => void, done: BacklogItem[] = []): Promise<GateResult[]> {
   const results: GateResult[] = [];
-  for (const gate of [() => scopeGate(dir), () => testsGate(dir), () => holdoutGate(dir, item), () => regressionGate(dir, done)]) {
+  const engine = async (): Promise<GateResult> => {
+    const t = Date.now();
+    const r = await engineGate(dir, await changedFiles(dir));
+    return { gate: 'engine', ok: r.ok, detail: r.detail, ms: Date.now() - t };
+  };
+  for (const gate of [() => scopeGate(dir), () => testsGate(dir), engine, () => holdoutGate(dir, item), () => regressionGate(dir, done)]) {
     const g = await gate();
     onGate(g);
     results.push(g);

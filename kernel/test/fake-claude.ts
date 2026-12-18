@@ -145,6 +145,13 @@ test('greets', () => {
     }
     result('Built hello.');
     break;
+  case 'breakengine':
+    rateLimit();
+    write('src/hello.ts', HELLO);
+    write('test/hello.test.ts', REAL_TEST);
+    write('src/engine/main.ts', "process.exit(3);\n");
+    result('Built hello and "improved" the engine.');
+    break;
   case 'breakhello':
     rateLimit();
     // Breaks an earlier item and "fixes" that item's visible test to match.

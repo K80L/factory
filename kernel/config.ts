@@ -48,7 +48,7 @@ export const config = {
   // item from backlog/_charter.md and an examiner writes its hidden checks.
   selfBacklog: env.FACTORY_SELF_BACKLOG !== '0',
   charterFile: path.join(root, 'backlog', '_charter.md'),
-  maxProposalsPerDay: num('FACTORY_MAX_PROPOSALS_PER_DAY', 8),
+  maxProposalsPerDay: num('FACTORY_MAX_PROPOSALS_PER_DAY', 20),
   // Stop proposing after this many factory-written items in a row end stuck or parked.
   proposalHaltStreak: num('FACTORY_PROPOSAL_HALT_STREAK', 3),
   plannerTimeoutMs: num('FACTORY_PLANNER_TIMEOUT_MIN', 20) * 60_000,

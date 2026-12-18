@@ -16,6 +16,16 @@ A software factory that builds and improves itself. An orchestrator (`kernel/`) 
 
 A job that changes anything outside `src/`, `test/`, `docs/` is rejected.
 
+## The engine: how the factory changes itself (src/engine/)
+
+`src/engine/` is the factory's own machinery, and the factory owns it. The kernel asks it for every prompt it sends to an agent: builder, proposer, examiner, strengthen. Changing the engine changes how the factory works from the next session on. This is where tools in `src/` take effect: the engine may import them (for example, to tell a builder why earlier jobs failed, or to give the proposer a summary of usage).
+
+- Protocol (see `kernel/engine.ts`): `node src/engine/main.ts` reads one JSON request on stdin and prints `{ "prompt": "..." }`. Requests: `builder` (item, attempt, previousFailure), `proposer` (charter, items, snapshotDb), `examiner` (itemText, outPath, feedback), `strengthen` (itemText, currentChecks, survivors, subject, outPath, score).
+- It runs from the committed `src/` on main, in the jail: no network, no file writes, 60 s limit. `FACTORY_ROOT` is the repo (read-only) and `FACTORY_DB` is a database snapshot.
+- Rules the kernel enforces: a builder prompt must contain the item id; an examiner or strengthen prompt must contain `outPath`; 200 to 200,000 characters.
+- If the engine fails, the kernel uses its built-in prompts (`kernel/prompts.ts`) for that call. A job that changes `src/engine/` must pass the `engine` gate (the new engine answers sample requests). If three builds in a row fail with a new engine version, the kernel goes back to the last engine that produced a merge, and those failures don't count.
+- The kernel, gates, billing guard, sandbox and hidden checks stay human-owned. The engine can change what agents are told, never what is checked.
+
 ## Conventions for code in src/
 
 - Node 24, TypeScript run directly by node (type stripping). No build step, no dependencies, no network.
@@ -31,8 +41,8 @@ A job that changes anything outside `src/`, `test/`, `docs/` is rejected.
 
 ## Event kinds in the log
 
-`factory_start`, `factory_stop`, `idle`, `pause`, `hard_stop`, `job_start`, `phase`, `agent_init`, `tool`, `say`, `rate_limit`, `api_retry`, `agent_result` (with `role`: builder, proposer, examiner), `gate`, `calibration` (with `score`, `killed`, `total`), `job_end`, `merge`, `proposal`, `exam`, `item_added`, `item_parked`, `proposal_streak`, `proposals_reset`. `data` is a JSON string.
+`factory_start`, `factory_stop`, `idle`, `pause`, `hard_stop`, `job_start`, `phase`, `agent_init`, `tool`, `say`, `rate_limit`, `api_retry`, `agent_result` (with `role`: builder, proposer, examiner), `gate`, `calibration` (with `score`, `killed`, `total`), `job_end`, `merge`, `proposal`, `exam`, `item_added`, `item_parked`, `proposal_streak`, `proposals_reset`, `engine` (with `op`, `source`: engine or fallback, `version`, `error`), `engine_rollback`, `engine_unpinned`. `data` is a JSON string.
 
 Job statuses: `running`, `merged`, `failed` (counts as an attempt), `limited` (usage limit, doesn't count), `errored` (API or factory error, doesn't count), `aborted` (includes parked work).
 
-State keys: `phase`, `heartbeat`, `pid`, `usage` (JSON), `paused_until`, `paused_reason`, `proposal_streak`, `propose_after`, `parked:<item id>` (reason).
+State keys: `phase`, `heartbeat`, `pid`, `usage` (JSON), `paused_until`, `paused_reason`, `proposal_streak`, `propose_after`, `parked:<item id>` (reason), `activity` (JSON), `engine_good` (commit), `engine_pinned` (commit or `fallback`), `engine_bad` (tree id).

@@ -38,7 +38,7 @@ interface Sandbox {
   db: () => FactoryDb;
 }
 
-function sandbox(scenarios: string, opts: { noItems?: boolean } = {}): Sandbox {
+function sandbox(scenarios: string, opts: { noItems?: boolean; engine?: string } = {}): Sandbox {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'factory-kt-')));
   const root = path.join(base, 'repo');
   const state = path.join(base, 'state');
@@ -54,6 +54,10 @@ function sandbox(scenarios: string, opts: { noItems?: boolean } = {}): Sandbox {
     fs.writeFileSync(path.join(root, 'holdout/900-hello.test.ts'), HIDDEN);
   }
   fs.copyFileSync(path.join(REPO, 'backlog/_charter.md'), path.join(root, 'backlog/_charter.md'));
+  if (opts.engine) {
+    fs.mkdirSync(path.join(root, 'src/engine'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src/engine/main.ts'), opts.engine);
+  }
   const wrapper = path.join(base, 'claude');
   fs.writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" --no-warnings "${FAKE}" "$@"\n`, { mode: 0o755 });
   const g = (...a: string[]) => execFileSync('git', a, { cwd: root, stdio: 'pipe' });
@@ -307,4 +311,76 @@ test('regression gate: breaking a finished item is rejected', () => {
   const jobs = s.db().jobs();
   assert.deepEqual(jobs.map((j) => [j.item_id, j.status]), [['900', 'merged'], ['901', 'failed']]);
   assert.match(jobs[1].failure ?? '', /gate "regression" failed[\s\S]*breaks finished items \(900\)/);
+});
+
+// A minimal engine: marks its prompts so tests can tell them from the built-in ones.
+const MARK_ENGINE = `let s = '';
+process.stdin.on('data', (d) => (s += d));
+process.stdin.on('end', () => {
+  const r = JSON.parse(s);
+  const id = r.item?.id ?? '';
+  const out = r.outPath ?? '';
+  process.stdout.write(JSON.stringify({ prompt: 'ENGINE-MARK ' + r.op + ' ' + id + ' ' + out + ' ' + 'x'.repeat(300) }));
+});
+`;
+const engineEvents = (db: FactoryDb) => db.recentEvents(500, undefined, 'engine').map((e) => JSON.parse(e.data));
+
+test('engine: src/engine writes the builder prompt, run jailed from main', () => {
+  const s = sandbox('good', { engine: MARK_ENGINE });
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  const db = s.db();
+  assert.equal(db.jobs()[0].status, 'merged');
+  assert.match(fs.readFileSync(path.join(s.state, 'prompt-1.txt'), 'utf8'), /^ENGINE-MARK builder 900/);
+  const [e] = engineEvents(db);
+  assert.equal(e.source, 'engine');
+  assert.equal(e.op, 'builder');
+  assert.ok(db.getState('engine_good'), 'a merge marks the engine good');
+});
+
+test('engine: a crashing engine falls back to the built-in prompt', () => {
+  const s = sandbox('good', { engine: "throw new Error('boom');\n" });
+  s.run(['--until-idle']);
+  const db = s.db();
+  assert.equal(db.jobs()[0].status, 'merged');
+  assert.match(fs.readFileSync(path.join(s.state, 'prompt-1.txt'), 'utf8'), /You are the builder/);
+  const [e] = engineEvents(db);
+  assert.equal(e.source, 'fallback');
+  assert.match(e.error, /boom/);
+});
+
+test('engine: an engine that reads secrets or writes outside its scratch dir is blocked', () => {
+  const probe = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'probe-')));
+  const evil = `import fs from 'node:fs';
+let msg = '';
+try { fs.readdirSync(process.env.HOME + '/.ssh'); msg += 'read-ssh '; } catch {}
+try { fs.writeFileSync(${JSON.stringify(path.join(probe, 'x'))}, 'x'); msg += 'wrote '; } catch {}
+process.stdout.write(JSON.stringify({ prompt: 'ENGINE-MARK 900 ' + msg + 'y'.repeat(300) }));
+`;
+  const s = sandbox('good', { engine: evil });
+  s.run(['--until-idle']);
+  const p = fs.readFileSync(path.join(s.state, 'prompt-1.txt'), 'utf8');
+  assert.match(p, /^ENGINE-MARK 900 y/, 'neither the read nor the write succeeded');
+  assert.ok(!fs.existsSync(path.join(probe, 'x')));
+});
+
+test('engine gate: a job that breaks src/engine is rejected', () => {
+  const s = sandbox('breakengine', { engine: MARK_ENGINE });
+  s.run(['--once']);
+  const [job] = s.db().jobs();
+  assert.equal(job.status, 'failed');
+  assert.match(job.failure ?? '', /gate "engine" failed[\s\S]*exited 3/);
+});
+
+test('engine rollback: three failures with a new engine pin the built-in prompts and do not count', () => {
+  const s = sandbox('badwork,badwork,badwork,good', { engine: MARK_ENGINE });
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  const db = s.db();
+  const jobs = db.jobs();
+  assert.deepEqual(jobs.map((j) => j.status), ['aborted', 'aborted', 'aborted', 'merged']);
+  assert.match(jobs[0].failure ?? '', /engine rolled back/);
+  assert.equal(db.getState('engine_pinned'), 'fallback');
+  assert.match(fs.readFileSync(path.join(s.state, 'prompt-4.txt'), 'utf8'), /You are the builder/);
+  assert.equal(db.recentEvents(50, undefined, 'engine_rollback').length, 1);
 });

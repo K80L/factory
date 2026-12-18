@@ -16,6 +16,7 @@ import { holdoutGate, runGates, type GateResult } from './gates.ts';
 import { calibrate, type Calibration } from './calibrate.ts';
 import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, type Ctx, type SessionVerdict } from './selfbacklog.ts';
 import { builderPrompt } from './prompts.ts';
+import { enginePrompt, markEngineGood, maybeRollback } from './engine.ts';
 import { commitAll, createWorktree, fastForwardMain, git, headSha, rebaseOnto, removeWorktree } from './git.ts';
 
 const argv = new Set(process.argv.slice(2));
@@ -200,9 +201,17 @@ class Factory {
       }
 
       phase('building');
+      const bp = await enginePrompt(
+        db,
+        'builder',
+        { item: { id: item.id, title: item.title, body: item.body, source: item.source }, attempt, previousFailure: lastFailure },
+        () => builderPrompt(item, lastFailure),
+        jobId,
+      );
+      if (bp.source === 'fallback') log(`engine unavailable (${bp.error}); using built-in prompt`);
       const r = await runAgent({
         cwd: dir,
-        prompt: builderPrompt(item, lastFailure),
+        prompt: bp.prompt,
         name: `factory job ${jobId} (${item.id})`,
         emit: (kind, data) => {
           ev(kind, data);
@@ -344,6 +353,7 @@ class Factory {
       const sha = await headSha(config.root, 'main');
       end('merged', { commit_sha: sha });
       ev('merge', { sha, item: item.id });
+      markEngineGood(db, jobId);
       return 'merged';
     } catch (e) {
       end('errored', { failure: `factory error: ${(e as Error).stack ?? e}` });
@@ -435,6 +445,10 @@ class Factory {
         }
         idleLogged = false;
         const outcome = await this.runJob(item);
+        if (outcome === 'failed') {
+          const rolled = await maybeRollback(db);
+          if (rolled) log(`engine rolled back: ${rolled}`);
+        }
         this.updateStreak(item);
         if (outcome === 'billing') {
           stopReason = 'billing guard';

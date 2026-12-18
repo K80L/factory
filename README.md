@@ -46,12 +46,22 @@ When nothing is pending, the factory writes its own next item:
 After a build passes the gates, **calibration** plants up to 30 small bugs in the builder's code (flipped operators, off-by-one numbers, changed strings) and reruns the hidden checks on each. The share caught is the checks' score. It's recorded for every item; for factory-written items it must reach 70% (`FACTORY_MIN_KILL_RATE`) before merging. Below that, the examiner gets one round to strengthen the checks, with the uncaught bugs listed. If they're still weak, the item is **parked** and the work kept on an `unverified/job-N` branch.
 
 Guards on the loop itself:
-- At most 8 proposals a day (`FACTORY_MAX_PROPOSALS_PER_DAY`).
+- At most 20 proposals a day (`FACTORY_MAX_PROPOSALS_PER_DAY`); the usage limits are the real brake.
 - After 3 factory-written items in a row end stuck or parked, proposing halts. Restart it with `npm run factory -- --reset-proposals`.
 - If the proposer finds nothing worth doing, it waits 6 hours.
 - Turn it off with `FACTORY_SELF_BACKLOG=0`.
 
 To retry a parked item, delete its `parked:<id>` key: `sqlite3 .factory/factory.db "delete from state where key='parked:003'"`.
+
+## How it improves itself
+
+`src/engine/` is owned by the factory and writes every prompt the kernel sends to an agent. The factory changes it like any other code, and the change takes effect from the next session. The kernel keeps the safety:
+
+- The engine runs from committed code on main, jailed: no network, no writes, no access to `~/.ssh`, `~/.claude`, `~/.config`, `~/.aws` or the keychain.
+- If it crashes or returns nonsense, the kernel uses its built-in prompts (`kernel/prompts.ts`) for that session.
+- A job that changes the engine must pass the `engine` gate.
+- If three builds in a row fail with a new engine, the kernel goes back to the last engine that produced a merge, and those failures don't count against the items.
+- The engine decides what agents are told, never what is checked: gates, hidden checks, the billing guard and merging stay in `kernel/`.
 
 ## What keeps it honest
 
@@ -88,6 +98,6 @@ To retry a parked item, delete its `parked:<id>` key: `sqlite3 .factory/factory.
 | `FACTORY_SELF_BACKLOG` | `1` | `0` turns off proposing |
 | `FACTORY_MIN_KILL_RATE` | `0.7` | share of planted bugs factory-written checks must catch |
 | `FACTORY_MUTANTS` | `30` | planted bugs per calibration |
-| `FACTORY_MAX_PROPOSALS_PER_DAY` | `8` | proposal cap |
+| `FACTORY_MAX_PROPOSALS_PER_DAY` | `20` | proposal cap |
 
 Requires macOS (for `sandbox-exec`) and Node 24.

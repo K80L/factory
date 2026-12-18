@@ -19,6 +19,7 @@ import { makeScratch } from './jail.ts';
 import { commitFileOnMain, createDetachedWorktree, git, removeDetachedWorktree } from './git.ts';
 import { examinerPrompt, PROPOSAL_SCHEMA, proposerPrompt, strengthenPrompt, type ItemSummary } from './prompts.ts';
 import type { Calibration } from './calibrate.ts';
+import { enginePrompt } from './engine.ts';
 
 export type SessionVerdict = 'ok' | 'billing' | 'limited' | 'error';
 
@@ -125,7 +126,7 @@ async function redCheck(content: string, fileName: string): Promise<CheckValidat
 async function runExaminer(
   ctx: Ctx,
   label: string,
-  makePrompt: (outPath: string) => string,
+  makePrompt: (outPath: string) => string | Promise<string>,
   outName: string,
   jobId: number | null,
   denyEdit: string[] = [],
@@ -142,7 +143,7 @@ async function runExaminer(
     const out = `.exam/${outName}`;
     const r = await runAgent({
       cwd: dir,
-      prompt: makePrompt(out),
+      prompt: await makePrompt(out),
       name: `factory ${label} ${outName}`,
       emit: (kind, data) => ctx.db.event(kind, { role: 'examiner', ...(data as object) }, jobId),
       timeoutMs: config.plannerTimeoutMs,
@@ -195,7 +196,7 @@ export async function proposeItem(ctx: Ctx): Promise<ProposeOutcome> {
     db.snapshot(snapshot);
     const r = await runAgent({
       cwd: dir,
-      prompt: proposerPrompt(charter, summaries, snapshot),
+      prompt: (await enginePrompt(db, 'proposer', { charter, items: summaries, snapshotDb: snapshot }, () => proposerPrompt(charter, summaries, snapshot))).prompt,
       name: 'factory proposer',
       emit: (kind, data) => db.event(kind, { role: 'proposer', ...(data as object) }),
       timeoutMs: config.plannerTimeoutMs,
@@ -237,7 +238,10 @@ export async function proposeItem(ctx: Ctx): Promise<ProposeOutcome> {
     const res = await runExaminer(
       ctx,
       'exam',
-      (out) => examinerPrompt(itemText, out) + (feedback ? `\n\n# Your previous attempt was rejected\n${feedback}` : ''),
+      async (out) => {
+        const fb = feedback;
+        return (await enginePrompt(db, 'examiner', { itemText, outPath: out, feedback: fb || undefined }, () => examinerPrompt(itemText, out) + (fb ? `\n\n# Your previous attempt was rejected\n${fb}` : ''))).prompt;
+      },
       checksName,
       null,
     );
@@ -295,7 +299,8 @@ export async function strengthenChecks(
   const res = await runExaminer(
     ctx,
     'strengthen',
-    (out) => strengthenPrompt(itemText, current, cal.survivors, subject, out, cal.score),
+    async (out) =>
+      (await enginePrompt(ctx.db, 'strengthen', { itemText, currentChecks: current, survivors: cal.survivors, subject, outPath: out, score: cal.score }, () => strengthenPrompt(itemText, current, cal.survivors, subject, out, cal.score), jobId)).prompt,
     path.basename(checksFile),
     jobId,
     [subject],

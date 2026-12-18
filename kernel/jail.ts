@@ -16,6 +16,12 @@ const PROFILE = `(version 1)
   (subpath (param "TMP"))
   (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr")
   (literal "/dev/tty") (regex #"^/dev/fd/"))
+(deny file-read*
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (subpath (string-append (param "HOME") "/.aws"))
+  (subpath (string-append (param "HOME") "/.claude"))
+  (subpath (string-append (param "HOME") "/.config"))
+  (subpath (string-append (param "HOME") "/Library/Keychains")))
 `;
 
 export function makeScratch(prefix = 'factory-gate-'): string {
@@ -25,7 +31,7 @@ export function makeScratch(prefix = 'factory-gate-'): string {
 export async function runJailed(
   cmd: string,
   args: string[],
-  opts: { work: string; scratch: string; env?: NodeJS.ProcessEnv; timeoutMs?: number },
+  opts: { work: string; scratch: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; input?: string },
 ): Promise<RunResult> {
   if (process.platform !== 'darwin') {
     throw new Error('jail.ts only supports macOS (sandbox-exec). Add a Linux backend (bubblewrap) before running elsewhere.');
@@ -43,7 +49,7 @@ export async function runJailed(
   };
   return run(
     '/usr/bin/sandbox-exec',
-    ['-f', profile, '-D', `WORK=${work}`, '-D', `TMP=${opts.scratch}`, cmd, ...args],
-    { cwd: work, env, timeoutMs: opts.timeoutMs },
+    ['-f', profile, '-D', `WORK=${work}`, '-D', `TMP=${opts.scratch}`, '-D', `HOME=${fs.realpathSync(os.homedir())}`, cmd, ...args],
+    { cwd: work, env, timeoutMs: opts.timeoutMs, input: opts.input },
   );
 }
