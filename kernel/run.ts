@@ -1,6 +1,8 @@
-// The factory loop. One job at a time:
+// The factory loop. One job at a time, across every project (kernel/project.ts):
 //   pick item → worktree → builder session → commit → gates → calibrate → rebase → gates → merge
 // and when nothing is pending: propose an item → write its hidden checks (selfbacklog.ts)
+// Projects take turns: the next job goes to the next project (after the last
+// one served) that has a pending item; proposals take turns the same way.
 //
 //   node kernel/run.ts                    run until stopped (touch .factory/STOP to stop)
 //   node kernel/run.ts --once             run at most one job or proposal, then exit
@@ -14,8 +16,9 @@ import { itemStatus, loadBacklog, pickNext, type BacklogItem } from './backlog.t
 import { authGuard, runAgent, type AgentResult, type RateLimitInfo } from './agent.ts';
 import { holdoutGate, runGates, type GateResult } from './gates.ts';
 import { calibrate, type Calibration } from './calibrate.ts';
-import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, type Ctx, type SessionVerdict } from './selfbacklog.ts';
-import { builderPrompt } from './prompts.ts';
+import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, tag, type Ctx, type SessionVerdict } from './selfbacklog.ts';
+import { builderPrompt, projectBuilderPrompt, type ProjectBrief } from './prompts.ts';
+import { allProjects, branchPrefix, itemKey, projectBrief, splitKey, stateKey, type Project } from './project.ts';
 import { enginePrompt, markEngineGood, maybeRollback } from './engine.ts';
 import { commitAll, createWorktree, fastForwardMain, git, headSha, rebaseOnto, removeWorktree } from './git.ts';
 
@@ -77,11 +80,24 @@ class Factory {
 
   /** Jobs left 'running' by a crash or kill are marked aborted and cleaned up. */
   async recover(): Promise<void> {
+    const projects = allProjects();
     for (const j of this.db.jobs().filter((j) => j.status === 'running')) {
       this.db.updateJob(j.id, { status: 'aborted', ended_at: Date.now(), failure: 'factory stopped mid-job' });
       this.db.event('job_end', { status: 'aborted', reason: 'recovered after restart' }, j.id);
-      if (j.branch) await removeWorktree(config.root, path.join(config.workDir, `job-${j.id}`), j.branch);
+      const p = projects.find((x) => x.name === splitKey(j.item_id).project);
+      if (j.branch && p) await removeWorktree(p.root, path.join(p.workDir, `job-${j.id}`), j.branch);
     }
+  }
+
+  /** The registered projects, re-read each round so `project add` takes effect without a restart. */
+  projects(): Project[] {
+    return allProjects((name, e) => {
+      const key = `bad_project:${name}`;
+      if (this.db.getState(key) !== e.message) {
+        this.db.setState(key, e.message);
+        log(`project ${name} skipped: ${e.message}`);
+      }
+    });
   }
 
   /** Pause when a subscription window is past the configured share. */
@@ -115,8 +131,8 @@ class Factory {
   }
 
   /** Bookkeeping and billing/usage policy for proposer and examiner sessions. */
-  afterSession(role: string, r: AgentResult, jobId: number | null): SessionVerdict {
-    this.db.event('agent_result', { role, outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, turns: r.turns, model: r.model }, jobId);
+  afterSession(role: string, r: AgentResult, jobId: number | null, p?: Project): SessionVerdict {
+    this.db.event('agent_result', { role, outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, turns: r.turns, model: r.model, ...(p ? tag(p) : {}) }, jobId);
     this.applyHeadroom(r.rateLimit);
     if (r.outcome === 'billing') {
       this.hardStop(`billing guard: ${r.reason}`);
@@ -134,17 +150,17 @@ class Factory {
     return {
       db: this.db,
       log,
-      afterSession: (role, r, jobId) => this.afterSession(role, r, jobId),
+      afterSession: (role, r, jobId, p) => this.afterSession(role, r, jobId, p),
       billingStop: (reason) => this.hardStop(reason),
     };
   }
 
   /** Plant bugs in the build and count how many the hidden checks catch. */
-  async measure(item: BacklogItem, dir: string, jobId: number): Promise<Calibration> {
-    const cal = await calibrate(dir, item.holdout, { max: config.mutantsPerJob, seed: jobId });
+  async measure(p: Project, item: BacklogItem, dir: string, jobId: number): Promise<Calibration> {
+    const cal = await calibrate(dir, item.holdout, { max: config.mutantsPerJob, seed: jobId, base: p.main, self: p.self });
     this.db.event(
       'calibration',
-      { item: item.id, source: item.source, score: cal.score, killed: cal.killed, total: cal.total, baselineOk: cal.baselineOk, ms: cal.ms, survivors: cal.survivors.slice(0, 15) },
+      { item: itemKey(p, item), source: item.source, score: cal.score, killed: cal.killed, total: cal.total, baselineOk: cal.baselineOk, ms: cal.ms, survivors: cal.survivors.slice(0, 15), ...tag(p) },
       jobId,
     );
     log(`  calibration: hidden checks caught ${cal.killed}/${cal.total} planted bugs (${Math.round(cal.score * 100)}%)`);
@@ -152,26 +168,30 @@ class Factory {
   }
 
   /** Count factory-written items that end stuck or parked; reset on a merge. */
-  updateStreak(item: BacklogItem): void {
+  updateStreak(p: Project, item: BacklogItem): void {
     if (item.source !== 'factory') return;
-    const st = itemStatus(this.db, item, config.maxAttempts);
-    if (st === 'done') this.db.setState('proposal_streak', 0);
-    else if ((st === 'stuck' || st === 'parked') && !this.db.getState(`streak_counted:${item.id}`)) {
-      this.db.setState(`streak_counted:${item.id}`, 1);
-      const n = Number(this.db.getState('proposal_streak') ?? 0) + 1;
-      this.db.setState('proposal_streak', n);
-      this.db.event('proposal_streak', { item: item.id, status: st, streak: n });
+    const key = itemKey(p, item);
+    const streakKey = stateKey(p, 'proposal_streak');
+    const st = itemStatus(this.db, item, config.maxAttempts, key);
+    if (st === 'done') this.db.setState(streakKey, 0);
+    else if ((st === 'stuck' || st === 'parked') && !this.db.getState(`streak_counted:${key}`)) {
+      this.db.setState(`streak_counted:${key}`, 1);
+      const n = Number(this.db.getState(streakKey) ?? 0) + 1;
+      this.db.setState(streakKey, n);
+      this.db.event('proposal_streak', { item: key, status: st, streak: n, ...tag(p) });
     }
   }
 
-  async runJob(item: BacklogItem): Promise<JobOutcome> {
+  async runJob(p: Project, item: BacklogItem): Promise<JobOutcome> {
     const db = this.db;
-    const prior = db.jobsForItem(item.id);
+    const key = itemKey(p, item);
+    const prior = db.jobsForItem(key);
     const attempt = prior.filter((j) => j.status === 'failed').length + 1;
     const lastFailure = [...prior].reverse().find((j) => j.status === 'failed')?.failure ?? undefined;
-    const jobId = db.createJob(item.id, attempt);
-    const branch = `job/${jobId}-${item.slug}`;
-    const dir = path.join(config.workDir, `job-${jobId}`);
+    const jobId = db.createJob(key, attempt);
+    const prefix = branchPrefix(p);
+    const branch = `${prefix}job/${jobId}-${item.slug}`;
+    const dir = path.join(p.workDir, `job-${jobId}`);
     db.updateJob(jobId, { branch });
     const ev = (kind: string, data: unknown = {}) => db.event(kind, data, jobId);
     const phase = (p: string) => {
@@ -185,13 +205,14 @@ class Factory {
       log(`job ${jobId} ${status}${fields.failure ? ': ' + String(fields.failure).split('\n')[0] : ''}`);
     };
 
-    ev('job_start', { item: item.id, title: item.title, attempt });
-    log(`job ${jobId}: item ${item.id} "${item.title}" attempt ${attempt}/${config.maxAttempts}`);
+    ev('job_start', { item: key, title: item.title, attempt, ...tag(p) });
+    log(`job ${jobId}: ${p.self ? '' : `[${p.name}] `}item ${item.id} "${item.title}" attempt ${attempt}/${config.maxAttempts}`);
     let keepAs: string | undefined;
+    const keep = (kind: string) => `${prefix}${kind}/job-${jobId}`;
     try {
       phase('setup');
-      fs.mkdirSync(config.workDir, { recursive: true });
-      await createWorktree(config.root, dir, branch);
+      fs.mkdirSync(p.workDir, { recursive: true });
+      await createWorktree(p.root, dir, branch, p.main);
 
       const auth = await authGuard();
       if (!auth.ok) {
@@ -201,18 +222,20 @@ class Factory {
       }
 
       phase('building');
+      const brief = p.self ? undefined : (projectBrief(p) as unknown as ProjectBrief);
       const bp = await enginePrompt(
         db,
         'builder',
-        { item: { id: item.id, title: item.title, body: item.body, source: item.source }, attempt, previousFailure: lastFailure },
-        () => builderPrompt(item, lastFailure),
+        { item: { id: item.id, title: item.title, body: item.body, source: item.source }, attempt, previousFailure: lastFailure, ...(brief ? { project: brief } : {}) },
+        () => (brief ? projectBuilderPrompt(brief, item, lastFailure) : builderPrompt(item, lastFailure)),
         jobId,
       );
       if (bp.source === 'fallback') log(`engine unavailable (${bp.error}); using built-in prompt`);
       const r = await runAgent({
         cwd: dir,
         prompt: bp.prompt,
-        name: `factory job ${jobId} (${item.id})`,
+        name: `factory job ${jobId} (${key})`,
+        role: { project: p },
         emit: (kind, data) => {
           ev(kind, data);
           if (kind === 'rate_limit') db.setState('usage', JSON.stringify({ ...(data as object), seen_at: Date.now() }));
@@ -245,7 +268,7 @@ class Factory {
         return 'errored';
       }
       if (r.outcome === 'timeout') {
-        keepAs = `failed/job-${jobId}`;
+        keepAs = keep('failed');
         await commitAll(dir, `factory job ${jobId} (timed out): ${item.title}`);
         end('failed', { failure: r.reason });
         return 'failed';
@@ -254,7 +277,7 @@ class Factory {
       phase('committing');
       const changed = await commitAll(
         dir,
-        `${item.title} (backlog ${item.id})\n\nFactory-Job: ${jobId}\nCo-Authored-By: Claude${r.model ? ` (${r.model})` : ''} <noreply@anthropic.com>`,
+        `${item.title}${p.self ? ` (backlog ${item.id})` : ''}\n\nFactory-Job: ${jobId}${p.self ? '' : `\nFactory-Item: ${key}`}\nCo-Authored-By: Claude${r.model ? ` (${r.model})` : ''} <noreply@anthropic.com>`,
       );
       if (!changed) {
         end('failed', { failure: 'the builder finished without changing any files' });
@@ -263,8 +286,8 @@ class Factory {
 
       const verify = async (label: string): Promise<GateResult | undefined> => {
         phase(label);
-        const done = loadBacklog(config.backlogDir, config.holdoutDir).filter(
-          (i) => i.id !== item.id && itemStatus(db, i, config.maxAttempts) === 'done',
+        const done = loadBacklog(p.backlogDir, p.holdoutDir).filter(
+          (i) => i.id !== item.id && itemStatus(db, i, config.maxAttempts, itemKey(p, i)) === 'done',
         );
         const results = await runGates(
           dir,
@@ -274,13 +297,14 @@ class Factory {
             log(`  gate ${g.gate}: ${g.ok ? 'pass' : 'FAIL'} (${g.ms} ms)`);
           },
           done,
+          p,
         );
         return results.find((g) => !g.ok);
       };
 
       const failed = await verify('verifying');
       if (failed) {
-        keepAs = `failed/job-${jobId}`;
+        keepAs = keep('failed');
         end('failed', { failure: `gate "${failed.gate}" failed:\n${failed.detail}` });
         return 'failed';
       }
@@ -288,15 +312,15 @@ class Factory {
       // How strong are the hidden checks? Factory-written items must earn the merge.
       if (item.holdout.length) {
         phase('calibrating');
-        let cal = await this.measure(item, dir, jobId);
+        let cal = await this.measure(p, item, dir, jobId);
         if (!cal.baselineOk) {
-          keepAs = `failed/job-${jobId}`;
+          keepAs = keep('failed');
           end('failed', { failure: 'hidden checks passed once and then failed on the same code (flaky checks or flaky code)' });
           return 'failed';
         }
         if (item.source === 'factory' && cal.score < config.minKillRate) {
           phase('strengthening');
-          const st = await strengthenChecks(this.ctx(), item, dir, cal, jobId);
+          const st = await strengthenChecks(this.ctx(), p, item, dir, cal, jobId);
           if (st.verdict === 'billing') {
             end('aborted', { failure: 'billing guard' });
             return 'billing';
@@ -307,20 +331,20 @@ class Factory {
           }
           if (st.verdict === 'ok') {
             fs.writeFileSync(item.holdout[0], st.content!);
-            const g = await holdoutGate(dir, item);
+            const g = await holdoutGate(dir, item, p);
             ev('gate', { gate: 'holdout', ok: g.ok, ms: g.ms, detail: g.detail.slice(0, 2000), after: 'strengthen' });
             if (!g.ok) {
-              keepAs = `failed/job-${jobId}`;
+              keepAs = keep('failed');
               end('failed', { failure: `gate "holdout" failed (strengthened checks):\n${g.detail}` });
               return 'failed';
             }
-            cal = await this.measure(item, dir, jobId);
+            cal = await this.measure(p, item, dir, jobId);
           }
           if (cal.score < config.minKillRate) {
             const reason = `hidden checks catch only ${Math.round(cal.score * 100)}% of planted bugs (need ${Math.round(config.minKillRate * 100)}%)${st.reason ? `; ${st.reason.split('\n')[0]}` : ''}`;
-            db.setState(`parked:${item.id}`, reason);
-            keepAs = `unverified/job-${jobId}`;
-            ev('item_parked', { item: item.id, reason });
+            db.setState(`parked:${key}`, reason);
+            keepAs = keep('unverified');
+            ev('item_parked', { item: key, reason, ...tag(p) });
             end('aborted', { failure: `parked: ${reason}` });
             return 'aborted';
           }
@@ -329,38 +353,66 @@ class Factory {
 
       phase('merging');
       const before = await headSha(dir);
-      if (!(await rebaseOnto(dir, 'main'))) {
-        keepAs = `failed/job-${jobId}`;
-        end('failed', { failure: 'could not rebase onto main (conflict with newer work)' });
+      if (!(await rebaseOnto(dir, p.main))) {
+        keepAs = keep('failed');
+        end('failed', { failure: `could not rebase onto ${p.main} (conflict with newer work)` });
         return 'failed';
       }
       if ((await headSha(dir)) !== before) {
         const again = await verify('reverifying');
         if (again) {
-          keepAs = `failed/job-${jobId}`;
-          end('failed', { failure: `after rebasing onto main, gate "${again.gate}" failed:\n${again.detail}` });
+          keepAs = keep('failed');
+          end('failed', { failure: `after rebasing onto ${p.main}, gate "${again.gate}" failed:\n${again.detail}` });
           return 'failed';
         }
       }
-      const merged = await fastForwardMain(config.root, branch);
+      const merged = await fastForwardMain(p.root, branch, p.main);
       if (!merged.ok) {
         // Usually uncommitted edits in the main checkout. Not the builder's fault.
-        keepAs = `unmerged/job-${jobId}`;
-        end('aborted', { failure: `could not fast-forward main: ${merged.error}` });
-        this.pause(Date.now() + 15 * 60_000, 'main checkout blocked the merge (uncommitted changes?)');
+        keepAs = keep('unmerged');
+        end('aborted', { failure: `could not fast-forward ${p.main}: ${merged.error}` });
+        if (p.self) this.pause(Date.now() + 15 * 60_000, 'main checkout blocked the merge (uncommitted changes?)');
+        else {
+          // Only this project waits; the others carry on.
+          db.setState(stateKey(p, 'blocked_until'), Date.now() + 15 * 60_000);
+          log(`[${p.name}] its checkout blocked the merge (uncommitted changes in ${p.root}?); trying again in 15 min`);
+        }
         return 'aborted';
       }
-      const sha = await headSha(config.root, 'main');
+      const sha = await headSha(p.root, p.main);
       end('merged', { commit_sha: sha });
-      ev('merge', { sha, item: item.id });
+      ev('merge', { sha, item: key, ...tag(p) });
       markEngineGood(db, jobId);
       return 'merged';
     } catch (e) {
       end('errored', { failure: `factory error: ${(e as Error).stack ?? e}` });
       return 'errored';
     } finally {
-      await removeWorktree(config.root, dir, branch, keepAs).catch(() => {});
+      await removeWorktree(p.root, dir, branch, keepAs).catch(() => {});
     }
+  }
+
+  /** Next project (after the last one served) with a pending item. */
+  nextJob(projects: Project[]): { p: Project; item: BacklogItem } | undefined {
+    const ordered = this.rotate(projects, 'last_job_project');
+    for (const p of ordered) {
+      if (p.paused || Number(this.db.getState(stateKey(p, 'blocked_until')) ?? 0) > Date.now()) continue;
+      let item: BacklogItem | undefined;
+      try {
+        item = pickNext(this.db, loadBacklog(p.backlogDir, p.holdoutDir), config.maxAttempts, (i) => itemKey(p, i));
+      } catch (e) {
+        log(`${p.name}: can't read backlog: ${(e as Error).message}`);
+      }
+      if (item) return { p, item };
+    }
+    return undefined;
+  }
+
+  /** Projects starting after the one named in state `key`. */
+  rotate(projects: Project[], key: string): Project[] {
+    const last = this.db.getState(key);
+    const i = projects.findIndex((p) => p.name === last);
+    return i < 0 ? projects : [...projects.slice(i + 1), ...projects.slice(0, i + 1)];
   }
 
   async loop(): Promise<void> {
@@ -373,8 +425,10 @@ class Factory {
     let stopReason = 'finished';
     try {
       if (RESET_PROPOSALS) {
-        db.setState('proposal_streak', 0);
-        db.setState('propose_after', null);
+        for (const p of this.projects()) {
+          db.setState(stateKey(p, 'proposal_streak'), 0);
+          db.setState(stateKey(p, 'propose_after'), null);
+        }
         db.event('proposals_reset', {});
       }
       await this.recover();
@@ -384,7 +438,8 @@ class Factory {
         this.hardStop(stopReason);
         return;
       }
-      log(`factory up (plan: ${auth.plan}, pid ${process.pid})`);
+      const others = this.projects().filter((p) => !p.self);
+      log(`factory up (plan: ${auth.plan}, pid ${process.pid})${others.length ? `; projects: factory, ${others.map((p) => p.name + (p.paused ? ' (paused)' : '')).join(', ')}` : ''}`);
 
       while (true) {
         if (stopRequested()) {
@@ -401,16 +456,29 @@ class Factory {
           await wait(Math.min(pausedUntil - Date.now(), 60_000));
           continue;
         }
-        const item = pickNext(db, loadBacklog(config.backlogDir, config.holdoutDir), config.maxAttempts);
-        if (!item) {
-          const can = shouldPropose(db);
-          if (can.ok && !(await rootOnMain())) {
-            can.ok = false;
-            can.reason = 'root checkout is not on main (proposals are committed there)';
+        const projects = this.projects();
+        const next = this.nextJob(projects);
+        if (!next) {
+          // Nothing to build anywhere: the next project (in turn) that may propose does.
+          const reasons: string[] = [];
+          let proposer: Project | undefined;
+          for (const p of this.rotate(projects, 'last_proposal_project')) {
+            const can = shouldPropose(db, p);
+            if (can.ok && p.self && !(await rootOnMain())) {
+              can.ok = false;
+              can.reason = 'root checkout is not on main (proposals are committed there)';
+            }
+            if (can.ok) {
+              proposer = p;
+              break;
+            }
+            reasons.push(projects.length > 1 ? `${p.name}: ${can.reason}` : can.reason);
           }
-          if (can.ok) {
+          const can = { ok: !!proposer, reason: reasons.join('; ') };
+          if (proposer) {
             idleLogged = false;
-            const o = await proposeItem(this.ctx());
+            db.setState('last_proposal_project', proposer.name);
+            const o = await proposeItem(this.ctx(), proposer);
             if (o === 'billing') {
               stopReason = 'billing guard';
               break;
@@ -444,12 +512,13 @@ class Factory {
           continue;
         }
         idleLogged = false;
-        const outcome = await this.runJob(item);
+        db.setState('last_job_project', next.p.name);
+        const outcome = await this.runJob(next.p, next.item);
         if (outcome === 'failed') {
           const rolled = await maybeRollback(db);
           if (rolled) log(`engine rolled back: ${rolled}`);
         }
-        this.updateStreak(item);
+        this.updateStreak(next.p, next.item);
         if (outcome === 'billing') {
           stopReason = 'billing guard';
           break;

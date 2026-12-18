@@ -6,8 +6,10 @@
 //  - The session's init event must report apiKeySource "none" (subscription).
 //  - If a rate-limit event shows extra usage is enabled or in use, the session
 //    is killed and the factory stops.
+import fs from 'node:fs';
 import { config, SAFE_OVERAGE_STATUSES } from './config.ts';
 import { run } from './proc.ts';
+import { REGISTRY_HOSTS, type Project } from './project.ts';
 
 const STRIP_ENV = [
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_PROFILE',
@@ -82,19 +84,26 @@ export interface RoleOptions {
   readHoldout?: boolean;
   /** Extra absolute paths this session may not edit. */
   denyEdit?: string[];
+  /** The project the session works on (default: the factory itself). */
+  project?: Project;
 }
 
-function settingsFor(role: RoleOptions = {}): object {
-  const deny = [`Edit(/${config.root}/**)`, 'WebFetch', 'WebSearch', ...(role.denyEdit ?? []).map((p) => `Edit(/${p}/**)`)];
-  if (!role.readHoldout) deny.unshift(`Read(/${config.holdoutDir}/**)`);
+export function settingsFor(role: RoleOptions = {}): object {
+  const p = role.project;
+  const noEdit = [config.root, ...(p && !p.self ? [p.root, config.projectsDir] : []), ...(role.denyEdit ?? [])];
+  const deny = [...noEdit.map((d) => `Edit(/${d}/**)`), 'WebFetch', 'WebSearch'];
+  // Hidden checks of every project (and other projects' state) stay out of reach.
+  const hidden = [config.holdoutDir, config.projectsDir].filter((d) => fs.existsSync(d));
+  if (!role.readHoldout) deny.unshift(...hidden.map((d) => `Read(/${d}/**)`));
+  const domains = p && !p.self && p.network ? REGISTRY_HOSTS : [];
   return {
     sandbox: {
       enabled: true,
       failIfUnavailable: true,
       autoAllowBashIfSandboxed: true,
       allowUnsandboxedCommands: false,
-      network: { strictAllowlist: true, allowedDomains: [] },
-      ...(role.readHoldout ? {} : { credentials: { files: [{ path: config.holdoutDir, mode: 'deny' }] } }),
+      network: { strictAllowlist: true, allowedDomains: domains },
+      ...(role.readHoldout ? {} : { credentials: { files: hidden.map((path) => ({ path, mode: 'deny' })) } }),
     },
     permissions: { deny },
   };

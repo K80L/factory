@@ -22,6 +22,12 @@ export const config = {
   lockFile: path.join(root, '.factory', 'run.lock'),
   // Builder worktrees live outside the repo so agents can't edit the main checkout.
   workDir: env.FACTORY_WORK_DIR || path.join(os.homedir(), '.factory', 'work', path.basename(root)),
+  // Other projects the factory works on (see kernel/project.ts).
+  projectsDir: env.FACTORY_PROJECTS_DIR || path.join(os.homedir(), '.factory', 'projects'),
+  // Package caches for other projects' builds (one subdirectory each).
+  cacheDir: env.FACTORY_CACHE_DIR || path.join(os.homedir(), '.factory', 'cache'),
+  // Timeout for a project's dependency install (setup command) in the gates.
+  setupTimeoutMs: num('FACTORY_SETUP_TIMEOUT_MIN', 10) * 60_000,
 
   // Paths a builder may never change. A job touching any of them fails.
   protectedPaths: ['kernel/', 'backlog/', 'holdout/', '.claude/', 'CLAUDE.md', 'package.json', '.gitignore'],

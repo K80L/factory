@@ -133,8 +133,21 @@ export class FactoryDb {
     return Number(r.c);
   }
 
-  countEvents(kind: string, sinceMs: number): number {
-    const r = this.db.prepare('select count(*) as n from events where kind = ? and ts >= ?').get(kind, sinceMs) as { n: number };
+  /**
+   * Events of a kind since a time. `project`: undefined counts every project,
+   * null only the factory's own (events without a project field), a name only
+   * that project's.
+   */
+  countEvents(kind: string, sinceMs: number, project?: string | null): number {
+    if (project === undefined) {
+      const r = this.db.prepare('select count(*) as n from events where kind = ? and ts >= ?').get(kind, sinceMs) as { n: number };
+      return Number(r.n);
+    }
+    const r = (
+      project === null
+        ? this.db.prepare("select count(*) as n from events where kind = ? and ts >= ? and json_extract(data, '$.project') is null").get(kind, sinceMs)
+        : this.db.prepare("select count(*) as n from events where kind = ? and ts >= ? and json_extract(data, '$.project') = ?").get(kind, sinceMs, project)
+    ) as { n: number };
     return Number(r.n);
   }
 

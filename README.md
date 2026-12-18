@@ -53,6 +53,20 @@ Guards on the loop itself:
 
 To retry a parked item, delete its `parked:<id>` key: `sqlite3 .factory/factory.db "delete from state where key='parked:003'"`.
 
+## Work on your other projects
+
+```bash
+npm run project -- add ~/code/my-app --goal "what you want it to become"
+npm run project -- list
+npm run project -- pause my-app      # or resume / remove
+```
+
+`add` runs one read-only survey session. It works out what the project is, how to install and test it, and which paths must stay untouched, and writes a charter. Then it checks the setup and test commands on a clean checkout, in the jail. The running factory picks the project up on its next round, with no restart. From then on, projects take turns: the factory's own items and each project's items alternate, and so do proposals.
+
+Each project's settings, charter, backlog and hidden checks live in `~/.factory/projects/<name>/`, outside its repo. Edit `charter.md` to steer it, and edit `project.json` to change the setup or test command. The factory adds nothing to the repo except the commits it fast-forwards onto your main branch, so you can keep working there. If your uncommitted changes block a merge, that project waits 15 minutes and tries again. Failed work is kept on `factory/failed/job-N` branches.
+
+For other projects, the gates are scope (`.git/`, `.github/`, `.claude/`, `CLAUDE.md`, `AGENTS.md`, `.env` and whatever the survey listed are protected), setup, the project's tests, hidden checks and regression. Builds and builder sessions can reach package registries and nothing else: npm, PyPI, crates.io and the Go proxy, through a local proxy (`kernel/proxy.ts`), because macOS's sandbox can't filter by host name. Hidden checks are Node `node:test` files that exercise the project from outside, whatever its language. Planted-bug calibration only measures JavaScript and TypeScript code for now. Hidden-check runs get no network and no writable cache, so nothing can carry the checks out.
+
 ## How it improves itself
 
 `src/engine/` is owned by the factory and writes every prompt the kernel sends to an agent. The factory changes it like any other code, and the change takes effect from the next session. The kernel keeps the safety:
@@ -94,8 +108,12 @@ To retry a parked item, delete its `parked:<id>` key: `sqlite3 .factory/factory.
 | `FACTORY_MAX_UTILIZATION` | `0.8` | pause when a usage window reaches this share |
 | `FACTORY_MAX_ATTEMPTS` | `3` | failed attempts before an item is `stuck` |
 | `FACTORY_SESSION_TIMEOUT_MIN` | `45` | kill a builder session after this long |
-| `FACTORY_WORK_DIR` | `~/.factory/work/<repo>` | where job worktrees go |
+| `FACTORY_WORK_DIR` | `~/.factory/work/<repo>` | where job worktrees go (other projects use its sibling `<name>/`) |
+| `FACTORY_PROJECTS_DIR` | `~/.factory/projects` | registered projects |
+| `FACTORY_CACHE_DIR` | `~/.factory/cache` | package caches for other projects' builds |
+| `FACTORY_SETUP_TIMEOUT_MIN` | `10` | limit for a project's setup (dependency install) |
 | `FACTORY_SELF_BACKLOG` | `1` | `0` turns off proposing |
+| `FACTORY_MAX_PROPOSALS_PER_DAY` | `20` | proposals per project per day |
 | `FACTORY_MIN_KILL_RATE` | `0.7` | share of planted bugs factory-written checks must catch |
 | `FACTORY_MUTANTS` | `30` | planted bugs per calibration |
 | `FACTORY_MAX_PROPOSALS_PER_DAY` | `20` | proposal cap |

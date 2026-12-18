@@ -12,7 +12,7 @@ The factory now changes how it works through its engine, `src/engine/` (see CLAU
 
 - An engine change with a clear, checkable effect: for example, the builder prompt includes the cause of this item's earlier failures in plain words (from `src/failures.ts`), or the proposer prompt includes which items overlap (so it stops proposing near-duplicates). Say in the rationale which numbers should move (first-try merge rate, turns per job, planted bugs caught, proposals rejected) and how the owner can see them.
 - Wiring existing tools into the engine instead of writing new standalone reports. There are already many reports (`src/report.ts`, `failures.ts`, `usage.ts`, `quota.ts`, `job.ts`, `items.ts`, `calibration.ts`, `proposals.ts`, `lint-backlog.ts`). A new report is only worth it if the engine or a person will use it within a week.
-- Groundwork for working on other projects, as pure functions with exact contracts that the engine can use: surveying an unfamiliar repository (languages, layout, how to run its tests, entry points), summarizing a codebase for a builder, writing a project charter from a description.
+- Making work on other projects go well. The factory now builds other repositories too (see "Other projects" in CLAUDE.md): their builder, proposer and examiner prompts come from `src/engine/project-prompts.ts`. Good items here: give builders a compact map of an unfamiliar codebase (layout, entry points, conventions) through the engine; teach the examiner reliable ways to test projects in other languages from outside; make the factory's reports (`src/items.ts`, `failures.ts`, `report.ts`, ...) show other projects' items (item ids `<name>:<id>`) properly.
 - Docs in `docs/` that a new builder session needs: how the factory works, how to write a good item, what failed before and why.
 
 ## Rules for engine changes
@@ -31,4 +31,4 @@ The factory now changes how it works through its engine, `src/engine/` (see CLAU
 1. Builders: more merges on the first try, fewer turns per job.
 2. Proposals: less overlap with existing items, more items that change how the factory works.
 3. Hidden checks: catch more planted bugs on the first round.
-4. Groundwork for other projects: repository survey and codebase summaries.
+4. Other projects: more first-try merges there, and hidden checks that work for any language.

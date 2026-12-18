@@ -7,6 +7,7 @@ import { config } from './config.ts';
 import { FactoryDb, type EventRow, type JobRow } from './db.ts';
 import { itemStatus, loadBacklog } from './backlog.ts';
 import { shouldPropose } from './selfbacklog.ts';
+import { itemKey, registeredProjects } from './project.ts';
 
 const args = process.argv.slice(2);
 const WATCH = args.includes('--watch');
@@ -61,7 +62,8 @@ function describe(e: EventRow): string {
     case 'rate_limit': return c.dim(`usage ${Object.entries(d.unifiedWindows ?? {}).map(([k, w]: [string, any]) => `${k} ${Math.round((w.utilization ?? 0) * 100)}%`).join(' ')}`);
     case 'pause': return c.warn(`paused until ${clock(d.until)}: ${d.reason}`);
     case 'hard_stop': return c.bad(`HARD STOP: ${d.reason}`);
-    case 'merge': return c.ok(`merged ${String(d.sha).slice(0, 8)} into main`);
+    case 'merge': return c.ok(`merged ${String(d.sha).slice(0, 8)} into ${d.project ? `${d.project}'s main` : 'main'}`);
+    case 'project_added': return c.ok(`project ${d.project} added (${d.root})`);
     case 'api_retry': return c.warn(`API retry ${d.attempt}: ${d.error}`);
     default: return `${e.kind} ${c.dim(e.data.slice(0, 80))}`;
   }
@@ -139,6 +141,27 @@ function render(): string {
     const can = shouldPropose(db);
     const streak = Number(db.getState('proposal_streak') ?? 0);
     out.push(`  ${c.dim('proposals:')} ${can.ok ? c.ok('on') : c.warn(can.reason)}${streak ? c.dim(` · ${streak} factory item(s) in a row stuck or parked`) : ''}`);
+
+    // Other projects: one line each, then their items.
+    for (const p of registeredProjects((name, e) => out.push('', c.bad(`project ${name}: ${e.message}`)))) {
+      const pitems = loadBacklog(p.backlogDir, p.holdoutDir);
+      const pc: Record<string, number> = {};
+      const lines: string[] = [];
+      for (const it of pitems) {
+        const key = itemKey(p, it);
+        const st = itemStatus(db, it, config.maxAttempts, key);
+        pc[st] = (pc[st] ?? 0) + 1;
+        const mark = { done: c.ok('✓'), running: c.warn('●'), pending: '○', stuck: c.bad('✗'), blocked: c.dim('–'), parked: c.warn('◌') }[st];
+        const tries = db.jobsForItem(key).filter((j) => j.status === 'failed').length;
+        lines.push(`  ${mark} ${it.id}  ${it.title}  ${c.dim(st + (tries ? ` · ${tries} failed` : ''))}`);
+      }
+      const pcan = shouldPropose(db, p);
+      const summary = Object.entries(pc).map(([k, v]) => `${v} ${k}`).join(', ') || 'no items yet';
+      out.push('', `${c.bold(`project ${p.name}`)}${p.paused ? c.warn('  paused') : ''}  ${c.dim(`${p.root} → ${p.main} · ${summary}`)}`);
+      out.push(...lines.slice(-8));
+      if (lines.length > 8) out.push(c.dim(`  … ${lines.length - 8} earlier`));
+      out.push(`  ${c.dim('proposals:')} ${pcan.ok ? c.ok('on') : c.warn(pcan.reason)}`);
+    }
 
     const merged = jobs.filter((j) => j.status === 'merged').length;
     const cost = db.sumSessionCost();

@@ -1,4 +1,8 @@
+import path from 'node:path';
 import { run } from './proc.ts';
+
+/** Patterns the factory never commits in any project (dependencies, build output). */
+export const FACTORY_IGNORE = path.join(import.meta.dirname, 'ignore');
 
 export async function git(args: string[], cwd: string, allowFail = false): Promise<string> {
   const r = await run('git', args, { cwd });
@@ -46,7 +50,7 @@ export async function removeWorktree(root: string, dir: string, branch: string, 
 
 /** Stage and commit everything. Returns false when there was nothing to commit. */
 export async function commitAll(dir: string, message: string): Promise<boolean> {
-  await git(['add', '-A'], dir);
+  await git(['-c', `core.excludesFile=${FACTORY_IGNORE}`, 'add', '-A'], dir);
   const status = await git(['status', '--porcelain'], dir);
   if (!status) return false;
   await git([...IDENTITY, 'commit', '-q', '--no-verify', '-m', message], dir);
@@ -71,12 +75,12 @@ export async function rebaseOnto(dir: string, base = 'main'): Promise<boolean> {
  * in the root checkout. Fails without changing anything if a fast-forward is not
  * possible or would overwrite uncommitted changes in the root checkout.
  */
-export async function fastForwardMain(root: string, branch: string): Promise<{ ok: boolean; error?: string }> {
+export async function fastForwardMain(root: string, branch: string, main = 'main'): Promise<{ ok: boolean; error?: string }> {
   const current = await git(['rev-parse', '--abbrev-ref', 'HEAD'], root);
   const r =
-    current === 'main'
+    current === main
       ? await run('git', ['merge', '-q', '--ff-only', branch], { cwd: root })
-      : await run('git', ['fetch', '-q', '.', `${branch}:main`], { cwd: root });
+      : await run('git', ['fetch', '-q', '.', `${branch}:${main}`], { cwd: root });
   if (r.code === 0) return { ok: true };
   return { ok: false, error: (r.stderr || r.stdout).trim() };
 }

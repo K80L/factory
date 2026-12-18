@@ -31,6 +31,7 @@ test('SECRET-CHECK-NAME prints hello world', () => {
 `;
 
 interface Sandbox {
+  base: string;
   root: string;
   state: string;
   probe: string;
@@ -66,6 +67,7 @@ function sandbox(scenarios: string, opts: { noItems?: boolean; engine?: string }
   g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
 
   return {
+    base,
     root,
     state,
     probe,
@@ -81,6 +83,8 @@ function sandbox(scenarios: string, opts: { noItems?: boolean; engine?: string }
           FAKE_SCENARIOS: scenarios,
           FAKE_PROBE_DIR: probe,
           FACTORY_SELF_BACKLOG: '0',
+          FACTORY_PROJECTS_DIR: path.join(base, 'projects'),
+          FACTORY_CACHE_DIR: path.join(base, 'cache'),
           ...extraEnv,
         },
       });
@@ -383,4 +387,122 @@ test('engine rollback: three failures with a new engine pin the built-in prompts
   assert.equal(db.getState('engine_pinned'), 'fallback');
   assert.match(fs.readFileSync(path.join(s.state, 'prompt-4.txt'), 'utf8'), /You are the builder/);
   assert.equal(db.recentEvents(50, undefined, 'engine_rollback').length, 1);
+});
+
+// ── Other projects ──────────────────────────────────────────────────────────
+
+/** A separate git repo registered as project "side", with optional items. */
+function sideProject(s: Sandbox, opts: { items?: boolean; protect?: string[] } = {}) {
+  const root = path.join(s.base, 'side');
+  fs.mkdirSync(path.join(root, 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'README.md'), '# side\nA side project.\n');
+  fs.writeFileSync(path.join(root, 'lib/util.js'), 'export const one = 1;\n');
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: root, stdio: 'pipe' });
+  g('init', '-q', '-b', 'main');
+  g('add', '-A');
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
+  const dir = path.join(s.base, 'projects', 'side');
+  fs.mkdirSync(path.join(dir, 'backlog'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'holdout'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'project.json'), JSON.stringify({
+    name: 'side', root, main: 'main', setup: 'echo installed > .setup-ran', test: 'node --test', network: true,
+    protected: opts.protect ?? [], about: 'A side project for kernel tests.', stack: 'Node, JavaScript',
+  }));
+  fs.writeFileSync(path.join(dir, 'charter.md'), '# side\nBuild small useful commands.\n');
+  if (opts.items) {
+    fs.writeFileSync(path.join(dir, 'backlog/001-hello.md'), ITEM.replace('id: 900', 'id: 001'));
+    fs.writeFileSync(path.join(dir, 'holdout/001-hello.test.ts'), HIDDEN);
+  }
+  return { root, dir };
+}
+
+test('projects: an outside repo gets built, checked and its main fast-forwarded', () => {
+  const s = sandbox('good', { noItems: true });
+  const side = sideProject(s, { items: true });
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  const db = s.db();
+  const jobs = db.jobs();
+  assert.deepEqual(jobs.map((j) => [j.item_id, j.status]), [['side:001', 'merged']], jobs[0]?.failure ?? '');
+  assert.ok(onMain(side.root, 'src/hello.ts'), 'merged into the side repo');
+  assert.ok(!onMain(s.root, 'src/hello.ts'), 'nothing merged into the factory');
+  assert.ok(!onMain(side.root, '.setup-ran'), 'setup output not committed');
+  assert.deepEqual(branches(side.root), ['main'], 'job branch removed');
+  const gates = db.recentEvents(500).filter((e) => e.kind === 'gate').map((e) => JSON.parse(e.data).gate);
+  assert.deepEqual(gates.reverse(), ['scope', 'setup', 'tests', 'holdout', 'regression']);
+  // The builder was told about the project, and its session can reach package registries only.
+  const prompt = fs.readFileSync(path.join(s.state, 'build-prompt-1.txt'), 'utf8');
+  assert.match(prompt, /working on the project "side"/);
+  assert.match(prompt, /echo installed/);
+  const args: string[] = JSON.parse(fs.readFileSync(path.join(s.state, 'args-1.json'), 'utf8'));
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.ok(settings.sandbox.network.allowedDomains.includes('registry.npmjs.org'));
+  assert.ok(settings.permissions.deny.some((d: string) => d.startsWith('Read(') && d.includes('projects')), 'project holdouts unreadable');
+  assert.ok(settings.permissions.deny.includes(`Edit(/${side.root}/**)`), 'main checkout not editable');
+  db.close();
+});
+
+test('projects: protected paths of an outside repo are enforced', () => {
+  const s = sandbox('ci', { noItems: true });
+  const side = sideProject(s, { items: true });
+  s.run(['--once']);
+  const [job] = s.db().jobs();
+  assert.equal(job.status, 'failed');
+  assert.match(job.failure ?? '', /scope.*\.github\/workflows\/ci\.yml/s);
+  assert.ok(!onMain(side.root, 'src/hello.ts'));
+  assert.ok(branches(side.root).includes('factory/failed/job-1'), 'failed work kept under factory/');
+});
+
+test('projects: jailed code cannot read hidden checks', () => {
+  const s = sandbox('peek', { noItems: true });
+  const side = sideProject(s, { items: true });
+  s.run(['--once'], { FAKE_PEEK: path.join(side.dir, 'holdout') });
+  const [job] = s.db().jobs();
+  assert.equal(job.status, 'failed');
+  assert.match(job.failure ?? '', /gate "tests" failed/);
+  assert.ok(!(job.failure ?? '').includes('SECRET-CHECK-NAME'), 'hidden check source did not leak');
+});
+
+test('projects: proposals take turns between the factory and other projects', () => {
+  const s = sandbox('greet', { noItems: true });
+  const side = sideProject(s);
+  const r = s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'good' });
+  assert.equal(r.code, 0, r.out);
+  const jobs = s.db().jobs();
+  assert.deepEqual(jobs.map((j) => [j.item_id, j.status]), [['001', 'merged'], ['side:001', 'merged']], r.out);
+  assert.ok(onMain(s.root, 'backlog/001-greeter.md'), "factory's item committed to its backlog");
+  assert.ok(fs.existsSync(path.join(side.dir, 'backlog/001-greeter.md')), "side's item kept outside its repo");
+  assert.ok(fs.existsSync(path.join(side.dir, 'holdout/001-greeter.test.ts')));
+  assert.ok(onMain(side.root, 'src/greet.ts'));
+  assert.ok(!onMain(side.root, 'backlog/001-greeter.md'), 'nothing but work merged into the side repo');
+  const proposals = events(s, 'proposal').filter((e) => e.outcome === 'proposed');
+  assert.deepEqual(proposals.map((e) => e.project ?? 'factory'), ['factory', 'side']);
+  const cal = events(s, 'calibration').find((c) => c.item === 'side:001');
+  assert.ok(cal && cal.total > 0 && cal.score >= 0.7, `side calibration ${JSON.stringify(cal)}`);
+  const proposerPrompt = fs.readFileSync(path.join(s.state, 'propose-prompt-2.txt'), 'utf8');
+  assert.match(proposerPrompt, /planner for "side"/);
+  assert.match(proposerPrompt, /Build small useful commands/);
+});
+
+test('projects: a paused project gets no work', () => {
+  const s = sandbox('good', { noItems: true });
+  const side = sideProject(s, { items: true });
+  const f = path.join(side.dir, 'project.json');
+  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), paused: true }));
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(s.db().jobs().length, 0);
+});
+
+test('projects: status shows other projects and their items', () => {
+  const s = sandbox('good', { noItems: true });
+  sideProject(s, { items: true });
+  s.run(['--until-idle']);
+  const out = execFileSync(process.execPath, ['--no-warnings', path.join(s.root, 'kernel/status.ts')], {
+    encoding: 'utf8',
+    env: { ...process.env, FACTORY_PROJECTS_DIR: path.join(s.base, 'projects') },
+  }).replace(/\x1b\[[0-9;]*m/g, '');
+  assert.match(out, /project side .*→ main · 1 done/);
+  assert.match(out, /✓ 001 {2}Hello {2}done/);
+  assert.match(out, /gate setup pass/);
 });

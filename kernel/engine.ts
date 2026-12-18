@@ -18,6 +18,10 @@
 //   { op: "proposer", charter, items: [{id,title,status,source,note?}], snapshotDb }
 //   { op: "examiner", itemText, outPath, feedback? }
 //   { op: "strengthen", itemText, currentChecks, survivors, subject, outPath, score }
+// Requests for another project (not the factory itself) also carry
+// `project`: {name, about, stack, setup, test, protected, writable, network,
+// registries} (see projectBrief in project.ts), and a proposer request's
+// charter is that project's charter.
 // Environment: FACTORY_ROOT (the factory checkout, read-only), FACTORY_DB (a
 // snapshot of the factory database, read-only).
 import fs from 'node:fs';
@@ -107,6 +111,7 @@ export async function invokeEngine(repoDir: string, request: object, env: { root
 /** Things the kernel requires of a prompt regardless of who wrote it. */
 export function promptProblem(op: EngineOp, request: Record<string, any>, prompt: string): string | null {
   if (op === 'builder' && !prompt.includes(request.item.id)) return `builder prompt doesn't mention item ${request.item.id}`;
+  if (request.project && !prompt.includes(request.project.name)) return `${op} prompt doesn't name the project "${request.project.name}"`;
   if ((op === 'examiner' || op === 'strengthen') && !prompt.includes(request.outPath)) return `${op} prompt doesn't name the output file`;
   return null;
 }
@@ -190,6 +195,18 @@ export async function maybeRollback(db: FactoryDb, n = 3, root = config.root): P
   return reason;
 }
 
+const SAMPLE_PROJECT = {
+  name: 'sample-todo',
+  about: 'A command-line todo list.',
+  stack: 'Node 22, JavaScript, npm, node:test',
+  setup: 'npm ci',
+  test: 'npm test',
+  protected: ['.git/', '.github/', '.claude/', 'CLAUDE.md', 'AGENTS.md', '.env', '.envrc'],
+  writable: null,
+  network: true,
+  registries: ['registry.npmjs.org'],
+};
+
 /** Sample requests every engine must answer (used by the engine gate). */
 export function sampleRequests(outPath: string): Record<string, unknown>[] {
   const item = { id: '999', title: 'Sample item', body: '## Goal\nA sample.\n\n## Contract\n`node src/x.ts` prints `ok`.', source: 'factory' };
@@ -199,6 +216,10 @@ export function sampleRequests(outPath: string): Record<string, unknown>[] {
     { op: 'proposer', charter: '# Charter\nBuild useful things.', items: [{ id: '001', title: 'First', status: 'done', source: 'human' }], snapshotDb: '/tmp/x.db' },
     { op: 'examiner', itemText: '# 999 Sample\n## Contract\n`node src/x.ts` prints `ok`.', outPath },
     { op: 'strengthen', itemText: '# 999 Sample', currentChecks: "test('x', () => {})", survivors: ['src/x.ts:1  1 → 2'], subject: '/tmp/subject', outPath, score: 0.5 },
+    { op: 'builder', item, attempt: 1, project: SAMPLE_PROJECT },
+    { op: 'proposer', charter: '# Charter\nA todo app.', items: [], snapshotDb: '/tmp/x.db', project: SAMPLE_PROJECT },
+    { op: 'examiner', itemText: '# 999 Sample\n## Contract\n`todo add x` prints `1`.', outPath, project: SAMPLE_PROJECT },
+    { op: 'strengthen', itemText: '# 999 Sample', currentChecks: "test('x', () => {})", survivors: ['lib/x.js:1  1 → 2'], subject: '/tmp/subject', outPath, score: 0.5, project: SAMPLE_PROJECT },
   ];
 }
 

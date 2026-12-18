@@ -15,19 +15,29 @@ export interface Calibration {
   ms: number;
 }
 
-export function mutableFiles(files: string[]): string[] {
-  return files.filter((f) => f.startsWith('src/') && /\.(ts|js|mjs)$/.test(f) && !/\.test\.(ts|js|mjs)$/.test(f));
+/**
+ * Files bugs can be planted in: JavaScript and TypeScript source, not tests.
+ * In the factory's own repo, only src/. Other languages aren't measured yet.
+ */
+export function mutableFiles(files: string[], self = true): string[] {
+  return files.filter(
+    (f) =>
+      (self ? f.startsWith('src/') : !/(^|\/)(node_modules|dist|build|vendor|__tests__|tests?)\//.test(f)) &&
+      /\.(ts|js|mjs|cjs|mts|cts)$/.test(f) &&
+      !/\.(test|spec)\.[a-z]+$/.test(f) &&
+      !/\.d\.ts$/.test(f),
+  );
 }
 
 export async function calibrate(
   dir: string,
   holdout: string[],
-  opts: { max: number; seed: number; files?: string[]; onMutant?: (m: Mutant, killed: boolean) => void },
+  opts: { max: number; seed: number; files?: string[]; base?: string; self?: boolean; onMutant?: (m: Mutant, killed: boolean) => void },
 ): Promise<Calibration> {
   const t = Date.now();
   const baseline = await runHoldout(dir, holdout);
   if (!baseline.ok) return { baselineOk: false, total: 0, killed: 0, score: 0, survivors: [], ms: Date.now() - t };
-  const files = opts.files ?? mutableFiles(await changedFiles(dir, 'main'));
+  const files = opts.files ?? mutableFiles(await changedFiles(dir, opts.base ?? 'main'), opts.self ?? true);
   const sources = new Map<string, string>();
   const all: Mutant[] = [];
   for (const f of files) {

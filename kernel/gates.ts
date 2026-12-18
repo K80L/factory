@@ -1,10 +1,12 @@
 // Gates decide whether a job's work may merge. All are deterministic; none is
 // an LLM, and the builder can change none of them (kernel/ and holdout/ are protected).
-//  1. scope     – only writable paths changed, no protected path touched
-//  2. tests     – the repo's own tests pass (run jailed)
-//  3. holdout   – hidden acceptance checks for the item pass (run jailed)
-//  4. engine    – if src/engine changed, the new engine answers every request (run jailed)
-//  5. holdout / 6. regression as below
+//  1. scope      – only writable paths changed, no protected path touched
+//  2. setup      – other projects: the dependency install command succeeds (jailed,
+//                  package registries reachable through kernel/proxy.ts)
+//  3. tests      – the repo's own tests pass (run jailed)
+//  4. engine     – the factory only: if src/engine changed, the new engine answers every request
+//  5. holdout    – hidden acceptance checks for the item pass (run jailed)
+//  6. regression – hidden checks of the project's finished items still pass
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
@@ -12,6 +14,8 @@ import { changedFiles } from './git.ts';
 import { makeScratch, runJailed } from './jail.ts';
 import type { BacklogItem } from './backlog.ts';
 import { engineGate } from './engine.ts';
+import { cacheEnv, REGISTRY_HOSTS, selfProject, type Project } from './project.ts';
+import { proxyEnv, registryProxy } from './proxy.ts';
 
 export interface GateResult {
   gate: string;
@@ -39,11 +43,11 @@ function tail(s: string, n: number): string {
   return s.length > n ? '…' + s.slice(-n) : s;
 }
 
-export async function scopeGate(dir: string): Promise<GateResult> {
+export async function scopeGate(dir: string, p: Project = selfProject()): Promise<GateResult> {
   const t = Date.now();
-  const files = await changedFiles(dir, 'main');
-  const isProtected = (f: string) => config.protectedPaths.some((p) => (p.endsWith('/') ? f.startsWith(p) : f === p));
-  const isWritable = (f: string) => config.writablePaths.some((p) => f.startsWith(p));
+  const files = await changedFiles(dir, p.main);
+  const isProtected = (f: string) => p.protectedPaths.some((x) => (x.endsWith('/') ? f.startsWith(x) : f === x));
+  const isWritable = (f: string) => !p.writablePaths || p.writablePaths.some((x) => f.startsWith(x));
   const bad = files.filter((f) => isProtected(f) || !isWritable(f));
   return {
     gate: 'scope',
@@ -51,14 +55,66 @@ export async function scopeGate(dir: string): Promise<GateResult> {
     detail: files.length === 0
       ? 'no files changed'
       : bad.length
-        ? `changed files outside ${config.writablePaths.join(', ')}: ${bad.join(', ')}`
+        ? p.writablePaths
+          ? `changed files outside ${p.writablePaths.join(', ')}: ${bad.join(', ')}`
+          : `changed protected files (${p.protectedPaths.join(', ')}): ${bad.join(', ')}`
         : `${files.length} files changed`,
     ms: Date.now() - t,
   };
 }
 
-export async function testsGate(dir: string): Promise<GateResult> {
+/**
+ * How jailed code of a project runs: its package cache, and for projects with
+ * network, the registry proxy.
+ */
+export async function projectJail(p: Project): Promise<{ cache?: string; env: Record<string, string> }> {
+  if (p.self || !p.cacheDir) return { env: {} };
+  const env: Record<string, string> = { ...cacheEnv(fs.realpathSync(mkdirp(p.cacheDir))), CI: '1' };
+  if (p.network) Object.assign(env, proxyEnv(await registryProxy(REGISTRY_HOSTS)));
+  return { cache: p.cacheDir, env };
+}
+
+function mkdirp(d: string): string {
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+}
+
+/** Run a project's shell command (setup or tests) in the jail. */
+export async function runProjectCommand(p: Project, dir: string, command: string, timeoutMs: number): Promise<{ ok: boolean; out: string; timedOut: boolean }> {
+  const scratch = makeScratch();
+  try {
+    const j = await projectJail(p);
+    const r = await runJailed('/bin/sh', ['-c', command], { work: dir, scratch, timeoutMs, cache: j.cache, env: j.env });
+    return { ok: r.code === 0 && !r.timedOut, out: (r.stdout + '\n' + r.stderr).trim(), timedOut: r.timedOut };
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+export async function setupGate(dir: string, p: Project): Promise<GateResult> {
   const t = Date.now();
+  if (!p.setup) return { gate: 'setup', ok: true, detail: 'no setup command', ms: 0 };
+  const r = await runProjectCommand(p, dir, p.setup, config.setupTimeoutMs);
+  return {
+    gate: 'setup',
+    ok: r.ok,
+    detail: r.timedOut ? `\`${p.setup}\` timed out after ${config.setupTimeoutMs / 1000}s\n${tail(r.out, 2000)}` : r.ok ? `\`${p.setup}\` succeeded` : `\`${p.setup}\` failed:\n${tail(r.out, 3000)}`,
+    ms: Date.now() - t,
+  };
+}
+
+export async function testsGate(dir: string, p: Project = selfProject()): Promise<GateResult> {
+  const t = Date.now();
+  if (!p.self) {
+    if (!p.test) return { gate: 'tests', ok: true, detail: 'project has no test command (hidden checks still apply)', ms: 0 };
+    const r = await runProjectCommand(p, dir, p.test, config.gateTimeoutMs);
+    return {
+      gate: 'tests',
+      ok: r.ok,
+      detail: r.timedOut ? `\`${p.test}\` timed out after ${config.gateTimeoutMs / 1000}s\n${tail(r.out, 2000)}` : tail(r.out, 3000),
+      ms: Date.now() - t,
+    };
+  }
   const files = [...findTests(dir, 'test'), ...findTests(dir, 'src')];
   if (!files.length) return { gate: 'tests', ok: false, detail: 'no test files found under test/ or src/', ms: Date.now() - t };
   const scratch = makeScratch();
@@ -98,7 +154,7 @@ export interface HoldoutRun {
 }
 
 /** Run hidden checks (copied to a scratch dir) against the code in `subject`, jailed. */
-export async function runHoldout(subject: string, files: string[], timeoutMs = config.gateTimeoutMs): Promise<HoldoutRun> {
+export async function runHoldout(subject: string, files: string[], timeoutMs = config.gateTimeoutMs, p: Project = selfProject()): Promise<HoldoutRun> {
   const scratch = makeScratch();
   const hidden = path.join(scratch, 'hidden');
   const tap = path.join(scratch, 'result.tap');
@@ -109,6 +165,8 @@ export async function runHoldout(subject: string, files: string[], timeoutMs = c
       fs.copyFileSync(f, dest);
       return dest;
     });
+    // No cache dir and no proxy here: code running next to the hidden checks
+    // must have nowhere to leave a copy of them that outlives this run.
     const r = await runJailed(
       process.execPath,
       ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`, ...copies],
@@ -116,7 +174,7 @@ export async function runHoldout(subject: string, files: string[], timeoutMs = c
         work: subject,
         scratch,
         timeoutMs,
-        env: { FACTORY_SUBJECT: fs.realpathSync(subject), FACTORY_KERNEL: config.kernelDir },
+        env: { FACTORY_SUBJECT: fs.realpathSync(subject), FACTORY_KERNEL: config.kernelDir, ...(p.self ? {} : { CI: '1' }) },
       },
     );
     const tapText = fs.existsSync(tap) ? fs.readFileSync(tap, 'utf8') : '';
@@ -135,19 +193,19 @@ export async function runHoldout(subject: string, files: string[], timeoutMs = c
   }
 }
 
-export async function holdoutGate(dir: string, item: BacklogItem): Promise<GateResult> {
+export async function holdoutGate(dir: string, item: BacklogItem, p: Project = selfProject()): Promise<GateResult> {
   const t = Date.now();
   if (!item.holdout.length) return { gate: 'holdout', ok: false, detail: 'item has no hidden checks', ms: 0 };
-  const r = await runHoldout(dir, item.holdout);
+  const r = await runHoldout(dir, item.holdout, config.gateTimeoutMs, p);
   return { gate: 'holdout', ok: r.ok, detail: r.detail, ms: Date.now() - t };
 }
 
-/** Hidden checks of items already merged must keep passing: src/ is shared. */
-export async function regressionGate(dir: string, done: BacklogItem[]): Promise<GateResult> {
+/** Hidden checks of items already merged must keep passing: the code is shared. */
+export async function regressionGate(dir: string, done: BacklogItem[], p: Project = selfProject()): Promise<GateResult> {
   const t = Date.now();
   const files = done.flatMap((i) => i.holdout);
   if (!files.length) return { gate: 'regression', ok: true, detail: 'no finished items yet', ms: 0 };
-  const r = await runHoldout(dir, files);
+  const r = await runHoldout(dir, files, config.gateTimeoutMs, p);
   return {
     gate: 'regression',
     ok: r.ok,
@@ -156,14 +214,23 @@ export async function regressionGate(dir: string, done: BacklogItem[]): Promise<
   };
 }
 
-export async function runGates(dir: string, item: BacklogItem, onGate: (g: GateResult) => void, done: BacklogItem[] = []): Promise<GateResult[]> {
+export async function runGates(
+  dir: string,
+  item: BacklogItem,
+  onGate: (g: GateResult) => void,
+  done: BacklogItem[] = [],
+  p: Project = selfProject(),
+): Promise<GateResult[]> {
   const results: GateResult[] = [];
   const engine = async (): Promise<GateResult> => {
     const t = Date.now();
-    const r = await engineGate(dir, await changedFiles(dir));
+    const r = await engineGate(dir, await changedFiles(dir, p.main));
     return { gate: 'engine', ok: r.ok, detail: r.detail, ms: Date.now() - t };
   };
-  for (const gate of [() => scopeGate(dir), () => testsGate(dir), engine, () => holdoutGate(dir, item), () => regressionGate(dir, done)]) {
+  const gates = p.self
+    ? [() => scopeGate(dir, p), () => testsGate(dir, p), engine, () => holdoutGate(dir, item, p), () => regressionGate(dir, done, p)]
+    : [() => scopeGate(dir, p), () => setupGate(dir, p), () => testsGate(dir, p), () => holdoutGate(dir, item, p), () => regressionGate(dir, done, p)];
+  for (const gate of gates) {
     const g = await gate();
     onGate(g);
     results.push(g);

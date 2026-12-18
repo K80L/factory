@@ -14,10 +14,14 @@ import { config } from './config.ts';
 import type { FactoryDb } from './db.ts';
 import { itemStatus, loadBacklog, nextItemId, type BacklogItem } from './backlog.ts';
 import { authGuard, runAgent, type AgentResult } from './agent.ts';
-import { runHoldout } from './gates.ts';
+import { runHoldout, runProjectCommand } from './gates.ts';
+import { itemKey, projectBrief, selfProject, stateKey, type Project } from './project.ts';
 import { makeScratch } from './jail.ts';
 import { commitFileOnMain, createDetachedWorktree, git, removeDetachedWorktree } from './git.ts';
-import { examinerPrompt, PROPOSAL_SCHEMA, proposerPrompt, strengthenPrompt, type ItemSummary } from './prompts.ts';
+import {
+  examinerPrompt, projectExaminerPrompt, projectProposerPrompt, projectStrengthenPrompt, PROPOSAL_SCHEMA, proposerPrompt, strengthenPrompt,
+  type ItemSummary, type ProjectBrief,
+} from './prompts.ts';
 import type { Calibration } from './calibrate.ts';
 import { enginePrompt } from './engine.ts';
 
@@ -27,22 +31,27 @@ export interface Ctx {
   db: FactoryDb;
   log: (msg: string) => void;
   /** Record a finished session and apply billing/usage policy. */
-  afterSession: (role: string, r: AgentResult, jobId: number | null) => SessionVerdict;
+  afterSession: (role: string, r: AgentResult, jobId: number | null, p?: Project) => SessionVerdict;
   /** Called when the billing guard refuses before a session starts. */
   billingStop: (reason: string) => void;
 }
 
 const DEFAULT_CHARTER = 'Make the factory more visible, more trustworthy and cheaper to run.';
+const DEFAULT_PROJECT_CHARTER = 'Make this project a complete, dependable, pleasant product for its users.';
 
-export function shouldPropose(db: FactoryDb, root = config.root): { ok: boolean; reason: string } {
+/** Fields that tag an event with its project (none for the factory itself). */
+export const tag = (p: Project): { project?: string } => (p.self ? {} : { project: p.name });
+
+export function shouldPropose(db: FactoryDb, p: Project = selfProject()): { ok: boolean; reason: string } {
   if (!config.selfBacklog) return { ok: false, reason: 'self-written backlog is off (FACTORY_SELF_BACKLOG=0)' };
-  const streak = Number(db.getState('proposal_streak') ?? 0);
+  if (p.paused) return { ok: false, reason: 'project is paused' };
+  const streak = Number(db.getState(stateKey(p, 'proposal_streak')) ?? 0);
   if (streak >= config.proposalHaltStreak) {
     return { ok: false, reason: `halted: the last ${streak} factory-written items ended stuck or parked (reset with --reset-proposals)` };
   }
-  const after = Number(db.getState('propose_after') ?? 0);
+  const after = Number(db.getState(stateKey(p, 'propose_after')) ?? 0);
   if (after > Date.now()) return { ok: false, reason: `proposer found nothing worth doing; next try ${new Date(after).toLocaleString()}` };
-  const today = db.countEvents('proposal', Date.now() - 24 * 3600_000);
+  const today = db.countEvents('proposal', Date.now() - 24 * 3600_000, p.self ? null : p.name);
   if (today >= config.maxProposalsPerDay) return { ok: false, reason: `daily cap of ${config.maxProposalsPerDay} proposals reached` };
   return { ok: true, reason: '' };
 }
@@ -61,7 +70,7 @@ export interface Proposal {
   rationale: string;
 }
 
-export function validateProposal(p: unknown, items: BacklogItem[]): string[] {
+export function validateProposal(p: unknown, items: BacklogItem[], self = true): string[] {
   const errors: string[] = [];
   const x = p as Partial<Proposal> | undefined;
   if (!x || typeof x !== 'object') return ['no structured output'];
@@ -72,7 +81,7 @@ export function validateProposal(p: unknown, items: BacklogItem[]): string[] {
   if (x.goal!.trim().length < 20) errors.push('goal too short');
   if (x.contract!.trim().length < 150) errors.push('contract too short to test');
   if (x.contract!.length > 8000) errors.push('contract longer than 8000 characters');
-  if (!x.contract!.includes('src/')) errors.push('contract names no file under src/');
+  if (self && !x.contract!.includes('src/')) errors.push('contract names no file under src/');
   if (items.some((i) => norm(i.title) === norm(x.title!))) errors.push(`an item titled "${x.title}" already exists`);
   return errors;
 }
@@ -105,19 +114,25 @@ interface CheckValidation {
 }
 
 /** Hidden checks must load, have enough cases, and fail on a clean checkout of main. */
-async function redCheck(content: string, fileName: string): Promise<CheckValidation> {
-  const dir = path.join(config.workDir, `red-${Date.now()}`);
+async function redCheck(p: Project, content: string, fileName: string): Promise<CheckValidation> {
+  const dir = path.join(p.workDir, `red-${Date.now()}`);
   const scratch = makeScratch('factory-red-');
   const file = path.join(scratch, fileName);
   fs.writeFileSync(file, content);
-  await createDetachedWorktree(config.root, dir);
+  fs.mkdirSync(p.workDir, { recursive: true });
+  await createDetachedWorktree(p.root, dir, p.main);
   try {
-    const r = await runHoldout(dir, [file], 120_000);
+    // Without dependencies the checks would fail for the wrong reason.
+    if (p.setup) {
+      const s = await runProjectCommand(p, dir, p.setup, config.setupTimeoutMs);
+      if (!s.ok) return { ok: false, reason: `the project's setup command failed on main, so the checks can't be judged:\n${s.out.slice(-1500)}`, tests: 0, fail: 0 };
+    }
+    const r = await runHoldout(dir, [file], 120_000, p);
     if (r.tests < 3) return { ok: false, reason: `only ${r.tests} test case(s) ran (the file may not load). Output:\n${r.detail}`, tests: r.tests, fail: r.fail };
     if (r.ok || r.fail === 0) return { ok: false, reason: 'the checks PASS on current main, where the feature does not exist yet, so they test nothing', tests: r.tests, fail: r.fail };
     return { ok: true, reason: '', tests: r.tests, fail: r.fail };
   } finally {
-    await removeDetachedWorktree(config.root, dir);
+    await removeDetachedWorktree(p.root, dir);
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
@@ -125,15 +140,16 @@ async function redCheck(content: string, fileName: string): Promise<CheckValidat
 /** Run an examiner session in a throwaway checkout; returns the file it wrote. */
 async function runExaminer(
   ctx: Ctx,
+  p: Project,
   label: string,
   makePrompt: (outPath: string) => string | Promise<string>,
   outName: string,
   jobId: number | null,
   denyEdit: string[] = [],
 ): Promise<{ verdict: SessionVerdict | 'nofile'; content?: string }> {
-  const dir = path.join(config.workDir, `${label}-${Date.now()}`);
-  fs.mkdirSync(config.workDir, { recursive: true });
-  await createDetachedWorktree(config.root, dir);
+  const dir = path.join(p.workDir, `${label}-${Date.now()}`);
+  fs.mkdirSync(p.workDir, { recursive: true });
+  await createDetachedWorktree(p.root, dir, p.main);
   try {
     const auth = await authGuard();
     if (!auth.ok) {
@@ -144,47 +160,50 @@ async function runExaminer(
     const r = await runAgent({
       cwd: dir,
       prompt: await makePrompt(out),
-      name: `factory ${label} ${outName}`,
-      emit: (kind, data) => ctx.db.event(kind, { role: 'examiner', ...(data as object) }, jobId),
+      name: `factory ${label} ${p.self ? '' : `${p.name} `}${outName}`,
+      emit: (kind, data) => ctx.db.event(kind, { role: 'examiner', ...tag(p), ...(data as object) }, jobId),
       timeoutMs: config.plannerTimeoutMs,
-      role: { readHoldout: true, denyEdit },
+      role: { readHoldout: true, denyEdit, project: p },
       onActivity: (what) => ctx.db.setState('activity', JSON.stringify({ what, at: Date.now() })),
     });
-    const verdict = ctx.afterSession('examiner', r, jobId);
+    const verdict = ctx.afterSession('examiner', r, jobId, p);
     if (verdict !== 'ok') return { verdict };
-    const p = path.join(dir, out);
-    if (!fs.existsSync(p)) return { verdict: 'nofile' };
-    const content = fs.readFileSync(p, 'utf8');
+    const file = path.join(dir, out);
+    if (!fs.existsSync(file)) return { verdict: 'nofile' };
+    const content = fs.readFileSync(file, 'utf8');
     if (content.length > 120_000) return { verdict: 'nofile' };
     return { verdict: 'ok', content };
   } finally {
-    await removeDetachedWorktree(config.root, dir);
+    await removeDetachedWorktree(p.root, dir);
   }
 }
 
 export type ProposeOutcome = 'accepted' | 'rejected' | 'skip' | 'billing' | 'limited' | 'error';
 
-export async function proposeItem(ctx: Ctx): Promise<ProposeOutcome> {
-  const { db, log } = ctx;
-  const items = loadBacklog(config.backlogDir, config.holdoutDir);
+export async function proposeItem(ctx: Ctx, p: Project = selfProject()): Promise<ProposeOutcome> {
+  const { db } = ctx;
+  const log = (m: string) => ctx.log(p.self ? m : `[${p.name}] ${m}`);
+  const items = loadBacklog(p.backlogDir, p.holdoutDir);
   const summaries: ItemSummary[] = items.map((i) => {
-    const st = itemStatus(db, i, config.maxAttempts);
-    const lastFail = db.jobsForItem(i.id).filter((j) => j.failure).at(-1)?.failure;
+    const key = itemKey(p, i);
+    const st = itemStatus(db, i, config.maxAttempts, key);
+    const lastFail = db.jobsForItem(key).filter((j) => j.failure).at(-1)?.failure;
     return {
       id: i.id,
       title: i.title,
       status: st,
       source: i.source,
-      note: st === 'stuck' || st === 'parked' ? (db.getState(`parked:${i.id}`) ?? lastFail ?? '').split('\n')[0].slice(0, 160) : undefined,
+      note: st === 'stuck' || st === 'parked' ? (db.getState(`parked:${key}`) ?? lastFail ?? '').split('\n')[0].slice(0, 160) : undefined,
     };
   });
-  const charter = fs.existsSync(config.charterFile) ? fs.readFileSync(config.charterFile, 'utf8') : DEFAULT_CHARTER;
+  const charter = fs.existsSync(p.charterFile) ? fs.readFileSync(p.charterFile, 'utf8') : p.self ? DEFAULT_CHARTER : DEFAULT_PROJECT_CHARTER;
+  const brief = p.self ? undefined : (projectBrief(p) as unknown as ProjectBrief);
 
   db.setState('phase', 'proposing');
   log('proposing the next backlog item');
-  const dir = path.join(config.workDir, `propose-${Date.now()}`);
-  fs.mkdirSync(config.workDir, { recursive: true });
-  await createDetachedWorktree(config.root, dir);
+  const dir = path.join(p.workDir, `propose-${Date.now()}`);
+  fs.mkdirSync(p.workDir, { recursive: true });
+  await createDetachedWorktree(p.root, dir, p.main);
   let proposal: Proposal;
   try {
     const auth = await authGuard();
@@ -194,32 +213,35 @@ export async function proposeItem(ctx: Ctx): Promise<ProposeOutcome> {
     }
     const snapshot = path.join(dir, '.factory-snapshot.db');
     db.snapshot(snapshot);
+    const request = { charter, items: summaries, snapshotDb: snapshot, ...(brief ? { project: brief } : {}) };
+    const fallback = () => (brief ? projectProposerPrompt(brief, charter, summaries, snapshot) : proposerPrompt(charter, summaries, snapshot));
     const r = await runAgent({
       cwd: dir,
-      prompt: (await enginePrompt(db, 'proposer', { charter, items: summaries, snapshotDb: snapshot }, () => proposerPrompt(charter, summaries, snapshot))).prompt,
-      name: 'factory proposer',
-      emit: (kind, data) => db.event(kind, { role: 'proposer', ...(data as object) }),
+      prompt: (await enginePrompt(db, 'proposer', request, fallback)).prompt,
+      name: p.self ? 'factory proposer' : `factory proposer (${p.name})`,
+      emit: (kind, data) => db.event(kind, { role: 'proposer', ...tag(p), ...(data as object) }),
       timeoutMs: config.plannerTimeoutMs,
       tools: 'Read,Grep,Glob,Bash',
       jsonSchema: PROPOSAL_SCHEMA,
+      role: { project: p },
       onActivity: (what) => db.setState('activity', JSON.stringify({ what, at: Date.now() })),
     });
-    const verdict = ctx.afterSession('proposer', r, null);
+    const verdict = ctx.afterSession('proposer', r, null, p);
     if (verdict !== 'ok') return verdict === 'limited' ? 'limited' : verdict;
     proposal = r.structured as Proposal;
   } finally {
-    await removeDetachedWorktree(config.root, dir);
+    await removeDetachedWorktree(p.root, dir);
   }
 
   if (proposal?.skip === true) {
-    db.event('proposal', { outcome: 'skip', rationale: proposal.rationale });
-    db.setState('propose_after', Date.now() + 6 * 3600_000);
+    db.event('proposal', { outcome: 'skip', rationale: proposal.rationale, ...tag(p) });
+    db.setState(stateKey(p, 'propose_after'), Date.now() + 6 * 3600_000);
     log('proposer found nothing worth doing; trying again in 6 hours');
     return 'skip';
   }
-  const errors = validateProposal(proposal, items);
+  const errors = validateProposal(proposal, items, p.self);
   if (errors.length) {
-    db.event('proposal', { outcome: 'invalid', errors, title: proposal?.title });
+    db.event('proposal', { outcome: 'invalid', errors, title: proposal?.title, ...tag(p) });
     log(`proposal rejected: ${errors.join('; ')}`);
     return 'rejected';
   }
@@ -228,7 +250,7 @@ export async function proposeItem(ctx: Ctx): Promise<ProposeOutcome> {
   const slug = slugify(proposal.title);
   const itemText = itemMarkdown(id, proposal);
   const checksName = `${id}-${slug}.test.ts`;
-  db.event('proposal', { outcome: 'proposed', id, title: proposal.title, rationale: proposal.rationale });
+  db.event('proposal', { outcome: 'proposed', id, title: proposal.title, rationale: proposal.rationale, ...tag(p) });
   log(`proposed ${id} "${proposal.title}"; writing hidden checks`);
 
   db.setState('phase', 'examining');
@@ -237,10 +259,12 @@ export async function proposeItem(ctx: Ctx): Promise<ProposeOutcome> {
   for (let round = 1; round <= 2 && !accepted; round++) {
     const res = await runExaminer(
       ctx,
+      p,
       'exam',
       async (out) => {
         const fb = feedback;
-        return (await enginePrompt(db, 'examiner', { itemText, outPath: out, feedback: fb || undefined }, () => examinerPrompt(itemText, out) + (fb ? `\n\n# Your previous attempt was rejected\n${fb}` : ''))).prompt;
+        const fallback = () => (brief ? projectExaminerPrompt(brief, itemText, out) : examinerPrompt(itemText, out)) + (fb ? `\n\n# Your previous attempt was rejected\n${fb}` : '');
+        return (await enginePrompt(db, 'examiner', { itemText, outPath: out, feedback: fb || undefined, ...(brief ? { project: brief } : {}) }, fallback)).prompt;
       },
       checksName,
       null,
@@ -248,34 +272,40 @@ export async function proposeItem(ctx: Ctx): Promise<ProposeOutcome> {
     if (res.verdict === 'billing' || res.verdict === 'limited' || res.verdict === 'error') return res.verdict;
     if (res.verdict === 'nofile') {
       feedback = `You did not write the checks to .exam/${checksName}.`;
-      db.event('exam', { id, round, ok: false, reason: 'no file written' });
+      db.event('exam', { id, round, ok: false, reason: 'no file written', ...tag(p) });
       continue;
     }
-    const v = await redCheck(res.content!, checksName);
-    db.event('exam', { id, round, ok: v.ok, tests: v.tests, fail: v.fail, reason: v.reason.slice(0, 500) });
+    const v = await redCheck(p, res.content!, checksName);
+    db.event('exam', { id, round, ok: v.ok, tests: v.tests, fail: v.fail, reason: v.reason.slice(0, 500), ...tag(p) });
     if (v.ok) accepted = res.content;
     else feedback = v.reason;
   }
   if (!accepted) {
-    db.event('proposal', { outcome: 'rejected', id, title: proposal.title, reason: 'examiner could not produce valid checks' });
+    db.event('proposal', { outcome: 'rejected', id, title: proposal.title, reason: 'examiner could not produce valid checks', ...tag(p) });
     log(`proposal ${id} dropped: no valid hidden checks`);
     return 'rejected';
   }
 
-  fs.mkdirSync(config.holdoutDir, { recursive: true });
-  fs.writeFileSync(path.join(config.holdoutDir, checksName), accepted);
-  const rel = `backlog/${id}-${slug}.md`;
-  fs.writeFileSync(path.join(config.root, rel), itemText);
-  try {
-    await commitFileOnMain(config.root, rel, `Backlog ${id}: ${proposal.title} (proposed by the factory)\n\nCo-Authored-By: Claude <noreply@anthropic.com>`);
-  } catch (e) {
-    fs.rmSync(path.join(config.root, rel), { force: true });
-    fs.rmSync(path.join(config.holdoutDir, checksName), { force: true });
-    db.event('proposal', { outcome: 'rejected', id, reason: `could not commit: ${(e as Error).message}` });
-    log(`proposal ${id} dropped: ${(e as Error).message}`);
-    return 'error';
+  fs.mkdirSync(p.holdoutDir, { recursive: true });
+  fs.writeFileSync(path.join(p.holdoutDir, checksName), accepted);
+  if (p.self) {
+    const rel = `backlog/${id}-${slug}.md`;
+    fs.writeFileSync(path.join(config.root, rel), itemText);
+    try {
+      await commitFileOnMain(config.root, rel, `Backlog ${id}: ${proposal.title} (proposed by the factory)\n\nCo-Authored-By: Claude <noreply@anthropic.com>`);
+    } catch (e) {
+      fs.rmSync(path.join(config.root, rel), { force: true });
+      fs.rmSync(path.join(p.holdoutDir, checksName), { force: true });
+      db.event('proposal', { outcome: 'rejected', id, reason: `could not commit: ${(e as Error).message}` });
+      log(`proposal ${id} dropped: ${(e as Error).message}`);
+      return 'error';
+    }
+  } else {
+    // Other projects' backlogs live outside their repo (see project.ts).
+    fs.mkdirSync(p.backlogDir, { recursive: true });
+    fs.writeFileSync(path.join(p.backlogDir, `${id}-${slug}.md`), itemText);
   }
-  db.event('item_added', { id, title: proposal.title, source: 'factory' });
+  db.event('item_added', { id, title: proposal.title, source: 'factory', ...tag(p) });
   log(`added backlog ${id} "${proposal.title}"`);
   return 'accepted';
 }
@@ -287,6 +317,7 @@ export async function proposeItem(ctx: Ctx): Promise<ProposeOutcome> {
  */
 export async function strengthenChecks(
   ctx: Ctx,
+  p: Project,
   item: BacklogItem,
   builderDir: string,
   cal: Calibration,
@@ -296,19 +327,29 @@ export async function strengthenChecks(
   const current = fs.readFileSync(checksFile, 'utf8');
   const itemText = fs.readFileSync(item.file, 'utf8');
   const subject = fs.realpathSync(builderDir);
+  const brief = p.self ? undefined : (projectBrief(p) as unknown as ProjectBrief);
   const res = await runExaminer(
     ctx,
+    p,
     'strengthen',
     async (out) =>
-      (await enginePrompt(ctx.db, 'strengthen', { itemText, currentChecks: current, survivors: cal.survivors, subject, outPath: out, score: cal.score }, () => strengthenPrompt(itemText, current, cal.survivors, subject, out, cal.score), jobId)).prompt,
+      (
+        await enginePrompt(
+          ctx.db,
+          'strengthen',
+          { itemText, currentChecks: current, survivors: cal.survivors, subject, outPath: out, score: cal.score, ...(brief ? { project: brief } : {}) },
+          () => (brief ? projectStrengthenPrompt(brief, itemText, current, cal.survivors, subject, out, cal.score) : strengthenPrompt(itemText, current, cal.survivors, subject, out, cal.score)),
+          jobId,
+        )
+      ).prompt,
     path.basename(checksFile),
     jobId,
     [subject],
   );
   if (res.verdict === 'nofile') return { verdict: 'invalid', reason: 'examiner wrote no file' };
   if (res.verdict !== 'ok') return { verdict: res.verdict };
-  const v = await redCheck(res.content!, path.basename(checksFile));
-  ctx.db.event('exam', { id: item.id, round: 'strengthen', ok: v.ok, tests: v.tests, fail: v.fail, reason: v.reason.slice(0, 500) }, jobId);
+  const v = await redCheck(p, res.content!, path.basename(checksFile));
+  ctx.db.event('exam', { id: item.id, round: 'strengthen', ok: v.ok, tests: v.tests, fail: v.fail, reason: v.reason.slice(0, 500), ...tag(p) }, jobId);
   if (!v.ok) return { verdict: 'invalid', reason: v.reason };
   return { verdict: 'ok', content: res.content };
 }

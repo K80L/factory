@@ -1,0 +1,19 @@
+# Never committed by the factory, whatever a project's .gitignore says
+# (dependencies and build output a builder or a gate's setup creates).
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+target/
+.gradle/
+.next/
+.turbo/
+.cache/
+coverage/
+.DS_Store
+.exam/
+.factory-snapshot.db

@@ -64,11 +64,12 @@ export function loadBacklog(backlogDir: string, holdoutDir: string): BacklogItem
   return items.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
 }
 
-export function itemStatus(db: FactoryDb, item: BacklogItem, maxAttempts: number): ItemStatus {
-  const jobs = db.jobsForItem(item.id);
+/** `key` is the id the item's jobs are recorded under (see itemKey in project.ts). */
+export function itemStatus(db: FactoryDb, item: BacklogItem, maxAttempts: number, key = item.id): ItemStatus {
+  const jobs = db.jobsForItem(key);
   if (jobs.some((j) => j.status === 'merged')) return 'done';
   if (jobs.some((j) => j.status === 'running')) return 'running';
-  if (db.getState(`parked:${item.id}`)) return 'parked';
+  if (db.getState(`parked:${key}`)) return 'parked';
   if (jobs.filter((j) => j.status === 'failed').length >= maxAttempts) return 'stuck';
   if (!item.holdout.length) return 'blocked';
   return 'pending';
@@ -79,6 +80,6 @@ export function nextItemId(items: BacklogItem[]): string {
   return String(max + 1).padStart(3, '0');
 }
 
-export function pickNext(db: FactoryDb, items: BacklogItem[], maxAttempts: number): BacklogItem | undefined {
-  return items.find((i) => itemStatus(db, i, maxAttempts) === 'pending');
+export function pickNext(db: FactoryDb, items: BacklogItem[], maxAttempts: number, keyOf: (i: BacklogItem) => string = (i) => i.id): BacklogItem | undefined {
+  return items.find((i) => itemStatus(db, i, maxAttempts, keyOf(i)) === 'pending');
 }
