@@ -2,6 +2,24 @@
 // stdin: one JSON request; stdout: { "prompt": "..." }. See kernel/engine.ts.
 import { builderPrompt, examinerPrompt, proposerPrompt, strengthenPrompt } from './prompts.ts';
 import { projectBuilderPrompt, projectExaminerPrompt, projectProposerPrompt, projectStrengthenPrompt } from './project-prompts.ts';
+import { droppedProposals } from './dropped.ts';
+import type { EventRow } from '../../kernel/db.ts';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export interface AnswerContext {
+  events?: EventRow[];
+}
+
+const HOW_TO_DECIDE = '\n\n# How to decide\n';
+
+/** Puts `block` between the backlog list and "# How to decide". */
+function withBlock(prompt: string, block: string): string {
+  if (!block) return prompt;
+  const at = prompt.lastIndexOf(HOW_TO_DECIDE);
+  if (at < 0) return `${prompt}\n\n${block}`;
+  return `${prompt.slice(0, at)}\n\n${block}${prompt.slice(at)}`;
+}
 
 /** Requests for another project carry `project` (see kernel/engine.ts). */
 function answerForProject(req: any): { prompt: string } {
@@ -20,13 +38,18 @@ function answerForProject(req: any): { prompt: string } {
   }
 }
 
-export function answer(req: any): { prompt: string } {
+export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
   if (req?.project) return answerForProject(req);
   switch (req?.op) {
     case 'builder':
       return { prompt: builderPrompt(req.item, req.previousFailure) };
     case 'proposer':
-      return { prompt: proposerPrompt(req.charter, req.items, req.snapshotDb) };
+      return {
+        prompt: withBlock(
+          proposerPrompt(req.charter, req.items, req.snapshotDb),
+          droppedProposals(ctx?.events ?? [], (req.items ?? []).map((i: any) => i.id)),
+        ),
+      };
     case 'examiner':
       return { prompt: examinerPrompt(req.itemText, req.outPath) + (req.feedback ? `\n\n# Your previous attempt was rejected\n${req.feedback}` : '') };
     case 'strengthen':
@@ -36,13 +59,38 @@ export function answer(req: any): { prompt: string } {
   }
 }
 
+/**
+ * Reads proposal and item_added events from FACTORY_DB. Any problem (kernel
+ * not found, DB missing or unreadable) gives no events, never an error.
+ */
+export async function loadProposalEvents(env: Record<string, string | undefined> = process.env): Promise<EventRow[]> {
+  const dbFile = env.FACTORY_DB;
+  if (!dbFile) return [];
+  try {
+    const root = env.FACTORY_ROOT;
+    const url = root ? pathToFileURL(path.join(root, 'kernel', 'db.ts')).href : new URL('../../kernel/db.ts', import.meta.url).href;
+    const { FactoryDb } = await import(url);
+    const db = new FactoryDb(dbFile, { readOnly: true });
+    try {
+      return [...db.recentEvents(1000, undefined, 'proposal'), ...db.recentEvents(1000, undefined, 'item_added')];
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
 if (import.meta.main) {
   let input = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (d) => (input += d));
-  process.stdin.on('end', () => {
+  process.stdin.on('end', async () => {
     try {
-      process.stdout.write(JSON.stringify(answer(JSON.parse(input))));
+      const req = JSON.parse(input);
+      const ctx: AnswerContext = {};
+      if (req?.op === 'proposer' && !req.project) ctx.events = await loadProposalEvents();
+      process.stdout.write(JSON.stringify(answer(req, ctx)));
     } catch (e) {
       process.stderr.write(`${(e as Error).message}\n`);
       process.exit(1);
