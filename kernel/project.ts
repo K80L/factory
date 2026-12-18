@@ -33,6 +33,7 @@ export interface Project {
   setup: string | null; // shell command that installs dependencies in a fresh checkout
   test: string | null; // shell command that runs the project's tests (self: node --test discovery)
   network: boolean; // package registries reachable from builds and builder sessions
+  allowHosts: string[]; // registries plus this project's extra hosts (HTTPS only)
   about: string;
   stack: string;
   paused: boolean;
@@ -46,6 +47,8 @@ export interface ProjectFile {
   setup: string | null;
   test: string | null;
   network: boolean;
+  /** Extra HTTPS hosts beyond the package registries (for example a tool's binary downloads). Human-set. */
+  extra_hosts?: string[];
   protected: string[];
   about: string;
   stack: string;
@@ -82,6 +85,7 @@ export function selfProject(): Project {
     setup: null,
     test: null,
     network: false,
+    allowHosts: [],
     about: 'The software factory itself: an orchestrator (kernel/, human-owned) and everything it builds (src/, test/, docs/).',
     stack: 'Node 24, TypeScript by type stripping, no dependencies',
     paused: false,
@@ -109,6 +113,7 @@ export function fromFile(f: ProjectFile): Project {
     setup: f.setup || null,
     test: f.test || null,
     network: f.network !== false,
+    allowHosts: f.network !== false ? [...new Set([...REGISTRY_HOSTS, ...(f.extra_hosts ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean)])] : [],
     about: f.about ?? '',
     stack: f.stack ?? '',
     paused: f.paused === true,
@@ -201,6 +206,6 @@ export function projectBrief(p: Project): Record<string, unknown> {
     protected: p.protectedPaths,
     writable: p.writablePaths,
     network: p.network,
-    registries: p.network ? REGISTRY_HOSTS : [],
+    registries: p.allowHosts,
   };
 }

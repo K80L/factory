@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import { config, SAFE_OVERAGE_STATUSES } from './config.ts';
 import { run } from './proc.ts';
-import { REGISTRY_HOSTS, type Project } from './project.ts';
+import type { Project } from './project.ts';
 
 const STRIP_ENV = [
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_PROFILE',
@@ -95,7 +95,7 @@ export function settingsFor(role: RoleOptions = {}): object {
   // Hidden checks of every project (and other projects' state) stay out of reach.
   const hidden = [config.holdoutDir, config.projectsDir].filter((d) => fs.existsSync(d));
   if (!role.readHoldout) deny.unshift(...hidden.map((d) => `Read(/${d}/**)`));
-  const domains = p && !p.self && p.network ? REGISTRY_HOSTS : [];
+  const domains = p && !p.self && p.network ? p.allowHosts : [];
   return {
     sandbox: {
       enabled: true,

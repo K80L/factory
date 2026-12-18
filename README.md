@@ -63,9 +63,26 @@ npm run project -- pause my-app      # or resume / remove
 
 `add` runs one read-only survey session. It works out what the project is, how to install and test it, and which paths must stay untouched, and writes a charter. Then it checks the setup and test commands on a clean checkout, in the jail. The running factory picks the project up on its next round, with no restart. From then on, projects take turns: the factory's own items and each project's items alternate, and so do proposals.
 
-Each project's settings, charter, backlog and hidden checks live in `~/.factory/projects/<name>/`, outside its repo. Edit `charter.md` to steer it, and edit `project.json` to change the setup or test command. The factory adds nothing to the repo except the commits it fast-forwards onto your main branch, so you can keep working there. If your uncommitted changes block a merge, that project waits 15 minutes and tries again. Failed work is kept on `factory/failed/job-N` branches.
+Each project's settings, charter, backlog and hidden checks live in `~/.factory/projects/<name>/`, outside its repo. Edit `charter.md` to steer it, and edit `project.json` to change the setup or test command, or to let builds reach extra hosts (`"extra_hosts": ["binaries.prisma.sh"]`) when a tool downloads from somewhere other than a registry. The factory adds nothing to the repo except the commits it fast-forwards onto your main branch, so you can keep working there. If your uncommitted changes block a merge, that project waits 15 minutes and tries again. Failed work is kept on `factory/failed/job-N` branches.
 
 For other projects, the gates are scope (`.git/`, `.github/`, `.claude/`, `CLAUDE.md`, `AGENTS.md`, `.env` and whatever the survey listed are protected), setup, the project's tests, hidden checks and regression. Builds and builder sessions can reach package registries and nothing else: npm, PyPI, crates.io and the Go proxy, through a local proxy (`kernel/proxy.ts`), because macOS's sandbox can't filter by host name. Hidden checks are Node `node:test` files that exercise the project from outside, whatever its language. Planted-bug calibration only measures JavaScript and TypeScript code for now. Hidden-check runs get no network and no writable cache, so nothing can carry the checks out.
+
+## Is it good yet? (v1 scorecard)
+
+```bash
+npm run scorecard
+```
+
+This measures the factory against the v1 bar, using only the database and the repos:
+- two other projects with 5+ merged items each
+- ≥ 60% of items merged on the first try
+- ≤ 15% of items stuck or parked
+- a median ≥ 80% of planted bugs caught
+- zero billing incidents and zero merged changes to protected files
+
+It also shows merged items per 10% of weekly usage. The factory's own proposer sees the scorecard and is told to work on whatever is failing.
+
+**The self-work cap:** while another project is active, the factory's own jobs and proposals wait once its share of the last 7 days of usage reaches 20% (`FACTORY_SELF_SHARE`). Usage share is measured by each session's API-equivalent size. The factory still works on itself when no other project has anything to do.
 
 ## How it improves itself
 

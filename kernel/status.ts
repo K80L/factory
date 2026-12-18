@@ -8,6 +8,7 @@ import { FactoryDb, type EventRow, type JobRow } from './db.ts';
 import { itemStatus, loadBacklog } from './backlog.ts';
 import { shouldPropose } from './selfbacklog.ts';
 import { itemKey, registeredProjects } from './project.ts';
+import { selfShare } from './scorecard.ts';
 
 const args = process.argv.slice(2);
 const WATCH = args.includes('--watch');
@@ -141,6 +142,12 @@ function render(): string {
     const can = shouldPropose(db);
     const streak = Number(db.getState('proposal_streak') ?? 0);
     out.push(`  ${c.dim('proposals:')} ${can.ok ? c.ok('on') : c.warn(can.reason)}${streak ? c.dim(` · ${streak} factory item(s) in a row stuck or parked`) : ''}`);
+    const others = registeredProjects();
+    if (others.some((p) => !p.paused)) {
+      const ss = selfShare(db);
+      const txt = `factory's own share of this week's usage: ${Math.round(ss.share * 100)}% (cap ${Math.round(ss.cap * 100)}%)`;
+      out.push(`  ${c.dim('self-work:')} ${ss.share >= ss.cap ? c.warn(txt + ' · waits while other projects have work') : c.dim(txt)}`);
+    }
 
     // Other projects: one line each, then their items.
     for (const p of registeredProjects((name, e) => out.push('', c.bad(`project ${name}: ${e.message}`)))) {

@@ -466,7 +466,8 @@ test('projects: jailed code cannot read hidden checks', () => {
 test('projects: proposals take turns between the factory and other projects', () => {
   const s = sandbox('greet', { noItems: true });
   const side = sideProject(s);
-  const r = s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'good' });
+  // Cap off: this test is about turn-taking alone.
+  const r = s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'good', FACTORY_SELF_SHARE: '1.01' });
   assert.equal(r.code, 0, r.out);
   const jobs = s.db().jobs();
   assert.deepEqual(jobs.map((j) => [j.item_id, j.status]), [['001', 'merged'], ['side:001', 'merged']], r.out);
@@ -505,4 +506,51 @@ test('projects: status shows other projects and their items', () => {
   assert.match(out, /project side .*→ main · 1 done/);
   assert.match(out, /✓ 001 {2}Hello {2}done/);
   assert.match(out, /gate setup pass/);
+});
+
+// ── Scorecard and the self-work cap ─────────────────────────────────────────
+
+/** Records 10 dollars of the factory's own session cost, as if it had worked all week. */
+function seedSelfUsage(s: Sandbox): void {
+  const db = new FactoryDb(path.join(s.root, '.factory/factory.db'));
+  db.event('agent_result', { role: 'proposer', outcome: 'done', cost_usd: 10 });
+  db.close();
+}
+
+test('self-work cap: over its share, the factory waits while another project has work', () => {
+  const s = sandbox('good');
+  sideProject(s, { items: true });
+  seedSelfUsage(s);
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(s.db().jobs().map((j) => [j.item_id, j.status]), [['side:001', 'merged'], ['900', 'merged']], 'side first; then the factory, since side had nothing left');
+  assert.match(r.out, /factory's own work waits/);
+  const ev = events(s, 'self_share');
+  assert.equal(ev[0].held, true);
+});
+
+test('self-work cap: under its share, projects simply take turns', () => {
+  const s = sandbox('good');
+  sideProject(s, { items: true });
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(s.db().jobs().map((j) => j.item_id), ['900', 'side:001']);
+});
+
+test('scorecard: computed from the database', () => {
+  const s = sandbox('good', { noItems: true });
+  sideProject(s, { items: true });
+  s.run(['--until-idle']);
+  const out = execFileSync(process.execPath, ['--no-warnings', path.join(s.root, 'kernel/scorecard.ts'), '--json'], {
+    encoding: 'utf8',
+    env: { ...process.env, FACTORY_PROJECTS_DIR: path.join(s.base, 'projects') },
+  });
+  const card = JSON.parse(out);
+  const by = Object.fromEntries(card.criteria.map((c: { id: string }) => [c.id, c]));
+  assert.equal(card.v1, false);
+  assert.match(by.projects.detail, /side 1 merged/);
+  assert.equal(by.projects.pass, false);
+  assert.equal(by.safety.pass, true);
+  assert.equal(by.first_try.value, '1 of 1 (100%)');
+  assert.equal(card.selfShare.share, 0, 'all usage went to side');
 });

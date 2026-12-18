@@ -67,12 +67,17 @@ export function startProxy(allow: string[], opts: { ports?: number[] } = {}): Pr
   });
 }
 
-let shared: Promise<Proxy> | undefined;
+const shared = new Map<string, Promise<Proxy>>();
 
-/** One proxy per kernel process, started on first use. */
+/** One proxy per allow list per kernel process, started on first use. */
 export function registryProxy(allow: string[]): Promise<Proxy> {
-  shared ??= startProxy(allow);
-  return shared;
+  const key = [...new Set(allow.map((h) => h.toLowerCase()))].sort().join(',');
+  let p = shared.get(key);
+  if (!p) {
+    p = startProxy(allow);
+    shared.set(key, p);
+  }
+  return p;
 }
 
 /** Environment that sends package managers through the proxy. */

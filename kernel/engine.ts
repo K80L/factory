@@ -15,7 +15,7 @@
 // Protocol: `node src/engine/main.ts` reads one JSON request on stdin and
 // writes one JSON response `{ "prompt": "..." }` on stdout. Requests:
 //   { op: "builder", item: {id,title,body,source}, attempt, previousFailure? }
-//   { op: "proposer", charter, items: [{id,title,status,source,note?}], snapshotDb }
+//   { op: "proposer", charter, items: [{id,title,status,source,note?}], snapshotDb, scorecard? }
 //   { op: "examiner", itemText, outPath, feedback? }
 //   { op: "strengthen", itemText, currentChecks, survivors, subject, outPath, score }
 // Requests for another project (not the factory itself) also carry

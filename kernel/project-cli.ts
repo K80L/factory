@@ -1,7 +1,7 @@
 // Register and manage the projects the factory works on (see project.ts).
 //
 //   npm run project -- add <path> [--name N] [--goal "what you want"] [--branch B]
-//                                 [--setup CMD] [--test CMD] [--no-network] [--no-survey]
+//                                 [--setup CMD] [--test CMD] [--extra-hosts h1,h2] [--no-network] [--no-survey]
 //   npm run project -- list
 //   npm run project -- pause <name>     stop starting work on it (current job finishes)
 //   npm run project -- resume <name>
@@ -34,7 +34,7 @@ function fail(msg: string): never {
 function parse(argv: string[]): { pos: string[]; opts: Record<string, string | true> } {
   const pos: string[] = [];
   const opts: Record<string, string | true> = {};
-  const valued = new Set(['name', 'goal', 'branch', 'setup', 'test']);
+  const valued = new Set(['name', 'goal', 'branch', 'setup', 'test', 'extra-hosts']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) {
@@ -163,6 +163,7 @@ async function add(pos: string[], opts: Record<string, string | true>): Promise<
       setup: (opts.setup as string) || null,
       test: (opts.test as string) || null,
       network: !opts['no-network'],
+      extra_hosts: opts['extra-hosts'] ? String(opts['extra-hosts']).split(',').map((h) => h.trim()).filter(Boolean) : [],
       protected: [],
       about: '',
       stack: '',
@@ -199,7 +200,7 @@ added project ${name}
   stack     ${f.stack || '(unknown)'}
   setup     ${f.setup ?? '(none)'}${v.setup !== 'none' ? `  [${v.setup}]` : ''}
   tests     ${f.test ?? '(none)'}${v.test === 'ok' ? '  [ok]' : ''}
-  network   ${f.network ? 'package registries only' : 'none'}
+  network   ${f.network ? `package registries only${f.extra_hosts?.length ? `, plus ${f.extra_hosts.join(', ')}` : ''}` : 'none'}
   protected ${[...DEFAULT_PROTECTED, ...f.protected].join(', ')}
   charter   ${path.join(dir, 'charter.md')}
   settings  ${path.join(dir, 'project.json')}`);

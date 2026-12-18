@@ -14,7 +14,7 @@ import { changedFiles } from './git.ts';
 import { makeScratch, runJailed } from './jail.ts';
 import type { BacklogItem } from './backlog.ts';
 import { engineGate } from './engine.ts';
-import { cacheEnv, REGISTRY_HOSTS, selfProject, type Project } from './project.ts';
+import { cacheEnv, selfProject, type Project } from './project.ts';
 import { proxyEnv, registryProxy } from './proxy.ts';
 
 export interface GateResult {
@@ -70,7 +70,7 @@ export async function scopeGate(dir: string, p: Project = selfProject()): Promis
 export async function projectJail(p: Project): Promise<{ cache?: string; env: Record<string, string> }> {
   if (p.self || !p.cacheDir) return { env: {} };
   const env: Record<string, string> = { ...cacheEnv(fs.realpathSync(mkdirp(p.cacheDir))), CI: '1' };
-  if (p.network) Object.assign(env, proxyEnv(await registryProxy(REGISTRY_HOSTS)));
+  if (p.network) Object.assign(env, proxyEnv(await registryProxy(p.allowHosts)));
   return { cache: p.cacheDir, env };
 }
 

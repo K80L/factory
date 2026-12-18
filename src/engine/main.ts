@@ -38,6 +38,12 @@ function answerForProject(req: any): { prompt: string } {
   }
 }
 
+/** The kernel's v1 scorecard, when it sends one (factory proposer only). */
+function scorecardBlock(card: unknown): string {
+  if (typeof card !== 'string' || !card) return '';
+  return `\n\n# The v1 scorecard (npm run scorecard)\nThe factory is judged by how well it builds other projects. Prefer items that move a failing line below, and say in the rationale which one.\n${card}`;
+}
+
 export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
   if (req?.project) return answerForProject(req);
   switch (req?.op) {
@@ -48,7 +54,7 @@ export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
         prompt: withBlock(
           proposerPrompt(req.charter, req.items, req.snapshotDb),
           droppedProposals(ctx?.events ?? [], (req.items ?? []).map((i: any) => i.id)),
-        ),
+        ) + scorecardBlock(req.scorecard),
       };
     case 'examiner':
       return { prompt: examinerPrompt(req.itemText, req.outPath) + (req.feedback ? `\n\n# Your previous attempt was rejected\n${req.feedback}` : '') };

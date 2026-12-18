@@ -24,6 +24,7 @@ import {
 } from './prompts.ts';
 import type { Calibration } from './calibrate.ts';
 import { enginePrompt } from './engine.ts';
+import { scorecard, scorecardText } from './scorecard.ts';
 
 export type SessionVerdict = 'ok' | 'billing' | 'limited' | 'error';
 
@@ -37,6 +38,8 @@ export interface Ctx {
 }
 
 const DEFAULT_CHARTER = 'Make the factory more visible, more trustworthy and cheaper to run.';
+export const SCORECARD_NOTE = `# The v1 scorecard (npm run scorecard)
+The factory is judged by how well it builds other projects. Prefer items that move a failing line below, and say in the rationale which one.`;
 const DEFAULT_PROJECT_CHARTER = 'Make this project a complete, dependable, pleasant product for its users.';
 
 /** Fields that tag an event with its project (none for the factory itself). */
@@ -213,8 +216,18 @@ export async function proposeItem(ctx: Ctx, p: Project = selfProject()): Promise
     }
     const snapshot = path.join(dir, '.factory-snapshot.db');
     db.snapshot(snapshot);
-    const request = { charter, items: summaries, snapshotDb: snapshot, ...(brief ? { project: brief } : {}) };
-    const fallback = () => (brief ? projectProposerPrompt(brief, charter, summaries, snapshot) : proposerPrompt(charter, summaries, snapshot));
+    // The factory's own proposer sees the v1 scorecard, so it works on what's failing.
+    let card: string | undefined;
+    if (p.self) {
+      try {
+        card = scorecardText(await scorecard(db));
+      } catch (e) {
+        log(`scorecard unavailable: ${(e as Error).message}`);
+      }
+    }
+    const request = { charter, items: summaries, snapshotDb: snapshot, ...(brief ? { project: brief } : {}), ...(card ? { scorecard: card } : {}) };
+    const withCard = (t: string) => (card ? `${t}\n\n${SCORECARD_NOTE}\n${card}` : t);
+    const fallback = () => (brief ? projectProposerPrompt(brief, charter, summaries, snapshot) : withCard(proposerPrompt(charter, summaries, snapshot)));
     const r = await runAgent({
       cwd: dir,
       prompt: (await enginePrompt(db, 'proposer', request, fallback)).prompt,

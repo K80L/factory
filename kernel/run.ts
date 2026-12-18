@@ -18,6 +18,7 @@ import { holdoutGate, runGates, type GateResult } from './gates.ts';
 import { calibrate, type Calibration } from './calibrate.ts';
 import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, tag, type Ctx, type SessionVerdict } from './selfbacklog.ts';
 import { builderPrompt, projectBuilderPrompt, type ProjectBrief } from './prompts.ts';
+import { selfShare } from './scorecard.ts';
 import { allProjects, branchPrefix, itemKey, projectBrief, splitKey, stateKey, type Project } from './project.ts';
 import { enginePrompt, markEngineGood, maybeRollback } from './engine.ts';
 import { commitAll, createWorktree, fastForwardMain, git, headSha, rebaseOnto, removeWorktree } from './git.ts';
@@ -249,7 +250,7 @@ class Factory {
         output_tokens: r.outputTokens,
         summary: r.text.slice(0, 4000),
       });
-      ev('agent_result', { role: 'builder', outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, turns: r.turns, model: r.model });
+      ev('agent_result', { role: 'builder', outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, turns: r.turns, model: r.model, ...tag(p) });
       this.applyHeadroom(r.rateLimit);
 
       if (r.outcome === 'billing') {
@@ -408,6 +409,11 @@ class Factory {
     return undefined;
   }
 
+  /** Could any of these projects propose right now? */
+  anyProposer(projects: Project[]): boolean {
+    return projects.some((p) => shouldPropose(this.db, p).ok);
+  }
+
   /** Projects starting after the one named in state `key`. */
   rotate(projects: Project[], key: string): Project[] {
     const last = this.db.getState(key);
@@ -456,8 +462,26 @@ class Factory {
           await wait(Math.min(pausedUntil - Date.now(), 60_000));
           continue;
         }
-        const projects = this.projects();
-        const next = this.nextJob(projects);
+        const all = this.projects();
+        // The 20% rule: while another project is active, the factory's own
+        // work waits once its share of the week's usage reaches the cap. It
+        // still runs when no other project has anything it can do.
+        const share = selfShare(db);
+        const held = share.share >= share.cap && all.some((p) => !p.self && !p.paused);
+        if (held !== (db.getState('self_held') === '1')) {
+          db.setState('self_held', held ? '1' : '0');
+          db.event('self_share', { share: share.share, cap: share.cap, held });
+          log(held
+            ? `factory's own work waits: it used ${Math.round(share.share * 100)}% of this week's usage (cap ${Math.round(share.cap * 100)}%)`
+            : `factory's own work resumes (${Math.round(share.share * 100)}% of this week's usage)`);
+        }
+        const preferred = held ? all.filter((p) => !p.self) : all;
+        let projects = preferred;
+        let next = this.nextJob(preferred);
+        if (!next && held && !this.anyProposer(preferred)) {
+          projects = all;
+          next = this.nextJob(all);
+        }
         if (!next) {
           // Nothing to build anywhere: the next project (in turn) that may propose does.
           const reasons: string[] = [];
