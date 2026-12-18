@@ -17,6 +17,12 @@ import { engineGate } from './engine.ts';
 import { cacheEnv, selfProject, type Project } from './project.ts';
 import { proxyEnv, registryProxy } from './proxy.ts';
 
+/**
+ * Non-interactive, uncolored output for other projects' tools. CI=1 alone makes
+ * some (Vitest) force colors, which breaks checks that match their output.
+ */
+const PLAIN_OUTPUT = { CI: '1', NO_COLOR: '1', FORCE_COLOR: '0' };
+
 export interface GateResult {
   gate: string;
   ok: boolean;
@@ -78,7 +84,7 @@ export async function projectJail(p: Project): Promise<{ cache?: string; env: Re
   // HOME too: some tools ignore cache settings and write under ~ (Prisma 5 uses
   // ~/.cache/prisma), which the jail forbids. The jail still hides the real
   // home's secrets either way.
-  const env: Record<string, string> = { ...cacheEnv(cache), HOME: mkdirp(path.join(cache, 'home')), CI: '1' };
+  const env: Record<string, string> = { ...cacheEnv(cache), HOME: mkdirp(path.join(cache, 'home')), ...PLAIN_OUTPUT };
   if (p.network) Object.assign(env, proxyEnv(await registryProxy(p.allowHosts)));
   return { cache: p.cacheDir, env };
 }
@@ -183,7 +189,7 @@ export async function runHoldout(subject: string, files: string[], timeoutMs = c
         work: subject,
         scratch,
         timeoutMs,
-        env: { FACTORY_SUBJECT: fs.realpathSync(subject), FACTORY_KERNEL: config.kernelDir, ...(p.self ? {} : { CI: '1' }) },
+        env: { FACTORY_SUBJECT: fs.realpathSync(subject), FACTORY_KERNEL: config.kernelDir, ...(p.self ? {} : PLAIN_OUTPUT) },
       },
     );
     const tapText = fs.existsSync(tap) ? fs.readFileSync(tap, 'utf8') : '';
