@@ -112,6 +112,9 @@ test('no name fails', () => { assert.notEqual(run().status, 0); });
   const green = `import { test } from 'node:test';
 test('a', () => {}); test('b', () => {}); test('c', () => {});
 `;
+  if (scenario === 'slow') {
+    await new Promise((r) => setTimeout(r, 8000)); // outlasts a tiny examiner timeout
+  }
   const body = { good: strong, weak, green, none: '' }[scenario] ?? strong;
   if (outPath && scenario !== 'none') write(outPath, body);
   result('wrote checks');

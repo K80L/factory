@@ -1,5 +1,13 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { run } from './proc.ts';
+
+/** Untracked files in a checkout (not counting ignored ones). */
+export async function untrackedFiles(dir: string): Promise<string[]> {
+  const out = await git(['-c', `core.excludesFile=${path.join(import.meta.dirname, 'ignore')}`, 'ls-files', '--others', '--exclude-standard', '-z'], dir);
+  return out.split('\0').filter(Boolean);
+}
 
 /** Patterns the factory never commits in any project (dependencies, build output). */
 export const FACTORY_IGNORE = path.join(import.meta.dirname, 'ignore');
@@ -49,8 +57,21 @@ export async function removeWorktree(root: string, dir: string, branch: string, 
 }
 
 /** Stage and commit everything. Returns false when there was nothing to commit. */
-export async function commitAll(dir: string, message: string): Promise<boolean> {
-  await git(['-c', `core.excludesFile=${FACTORY_IGNORE}`, 'add', '-A'], dir);
+export async function commitAll(dir: string, message: string, skip: string[] = []): Promise<boolean> {
+  let excludes = FACTORY_IGNORE;
+  let tmp: string | undefined;
+  if (skip.length) {
+    // Exact, anchored paths (e.g. files the setup command created) on top of the usual patterns.
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-ignore-'));
+    excludes = path.join(tmp, 'ignore');
+    const esc = (f: string) => '/' + f.replace(/[\\*?[\]!# ]/g, (c) => `\\${c}`);
+    fs.writeFileSync(excludes, fs.readFileSync(FACTORY_IGNORE, 'utf8') + '\n' + skip.map(esc).join('\n') + '\n');
+  }
+  try {
+    await git(['-c', `core.excludesFile=${excludes}`, 'add', '-A'], dir);
+  } finally {
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+  }
   const status = await git(['status', '--porcelain'], dir);
   if (!status) return false;
   await git([...IDENTITY, 'commit', '-q', '--no-verify', '-m', message], dir);

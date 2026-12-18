@@ -14,7 +14,7 @@ import { config } from './config.ts';
 import type { FactoryDb } from './db.ts';
 import { itemStatus, loadBacklog, nextItemId, type BacklogItem } from './backlog.ts';
 import { authGuard, runAgent, type AgentResult } from './agent.ts';
-import { runHoldout, runProjectCommand } from './gates.ts';
+import { prepareWorktree, runHoldout, runProjectCommand } from './gates.ts';
 import { itemKey, projectBrief, selfProject, stateKey, type Project } from './project.ts';
 import { makeScratch } from './jail.ts';
 import { commitFileOnMain, createDetachedWorktree, git, removeDetachedWorktree } from './git.ts';
@@ -149,7 +149,7 @@ async function runExaminer(
   outName: string,
   jobId: number | null,
   denyEdit: string[] = [],
-): Promise<{ verdict: SessionVerdict | 'nofile'; content?: string }> {
+): Promise<{ verdict: SessionVerdict | 'nofile'; content?: string; timedOut?: number }> {
   const dir = path.join(p.workDir, `${label}-${Date.now()}`);
   fs.mkdirSync(p.workDir, { recursive: true });
   await createDetachedWorktree(p.root, dir, p.main);
@@ -159,19 +159,27 @@ async function runExaminer(
       ctx.billingStop(`billing guard: ${auth.reason}`);
       return { verdict: 'billing' };
     }
+    const prep = await prepareWorktree(p, dir);
+    if (!prep.ok) ctx.log(`[${p.name}] setup failed before the examiner session: ${prep.detail.split('\n').at(-1)}`);
     const out = `.exam/${outName}`;
+    const timeoutMs = p.self ? config.plannerTimeoutMs : config.projectExaminerTimeoutMs;
     const r = await runAgent({
       cwd: dir,
       prompt: await makePrompt(out),
       name: `factory ${label} ${p.self ? '' : `${p.name} `}${outName}`,
       emit: (kind, data) => ctx.db.event(kind, { role: 'examiner', ...tag(p), ...(data as object) }, jobId),
-      timeoutMs: config.plannerTimeoutMs,
+      timeoutMs,
       role: { readHoldout: true, denyEdit, project: p },
       onActivity: (what) => ctx.db.setState('activity', JSON.stringify({ what, at: Date.now() })),
     });
     const verdict = ctx.afterSession('examiner', r, jobId, p);
-    if (verdict !== 'ok') return { verdict };
     const file = path.join(dir, out);
+    // Running out of time is the examiner's problem, not the factory's: it gets
+    // another round (with this in its feedback) instead of counting as an error.
+    if (r.outcome === 'timeout') {
+      return { verdict: 'nofile', timedOut: timeoutMs / 60_000 };
+    }
+    if (verdict !== 'ok') return { verdict };
     if (!fs.existsSync(file)) return { verdict: 'nofile' };
     const content = fs.readFileSync(file, 'utf8');
     if (content.length > 120_000) return { verdict: 'nofile' };
@@ -284,8 +292,10 @@ export async function proposeItem(ctx: Ctx, p: Project = selfProject()): Promise
     );
     if (res.verdict === 'billing' || res.verdict === 'limited' || res.verdict === 'error') return res.verdict;
     if (res.verdict === 'nofile') {
-      feedback = `You did not write the checks to .exam/${checksName}.`;
-      db.event('exam', { id, round, ok: false, reason: 'no file written', ...tag(p) });
+      feedback = res.timedOut
+        ? `You ran out of time (${Math.round(res.timedOut)} minutes) before writing .exam/${checksName}. Write a first, smaller version of the file early (under 400 lines), run it, then improve it. Don't set up databases or other services.`
+        : `You did not write the checks to .exam/${checksName}.`;
+      db.event('exam', { id, round, ok: false, reason: res.timedOut ? `examiner ran out of time (${Math.round(res.timedOut)} min)` : 'no file written', ...tag(p) });
       continue;
     }
     const v = await redCheck(p, res.content!, checksName);

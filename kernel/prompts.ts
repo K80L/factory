@@ -151,7 +151,7 @@ ${p.stack ? `\nStack: ${p.stack}` : ''}`;
 }
 
 function environment(p: ProjectBrief): string {
-  return `- Setup (installs dependencies in a fresh checkout): ${p.setup ? `\`${p.setup}\`` : 'none'}
+  return `- Setup (installs dependencies in a fresh checkout): ${p.setup ? `\`${p.setup}\`. The factory already ran it in your checkout, so dependencies are installed. If a tool there fails because it writes under your home directory (Prisma 5 does), run it with HOME pointing inside the checkout, e.g. \`HOME=$PWD/.home npx prisma generate\`.` : 'none'}
 - Tests: ${p.test ? `\`${p.test}\`` : 'none configured'}
 - Network: ${p.network ? `package registries only (${p.registries.join(', ')}); nothing else is reachable` : 'none'}`;
 }
@@ -224,6 +224,8 @@ function projectCheckRules(p: ProjectBrief): string {
   return `# Rules for the checks
 - They are Node 24 \`node:test\` files (TypeScript is fine; node strips the types), run with \`node --test\`, copied into a directory of their own, under a sandbox: writes only to os.tmpdir(), no network except localhost.
 - The project under test is at process.env.FACTORY_SUBJECT, a checkout of ${p.name} with its setup command already run${p.setup ? ` (\`${p.setup}\`)` : ''}. Test it from outside: run its commands with child_process (cwd FACTORY_SUBJECT), start its server on a free port and make requests, import its JavaScript modules with \`await import(pathToFileURL(path.join(process.env.FACTORY_SUBJECT, '...')).href)\`, or run short scripts in its own language. Always stop processes you start (\`after(() => child.kill())\`), and time out waits (10 s).
+- Never start databases, browsers or other external services, and never call real network APIs. Fake them the way the project's own tests do (read its tests and CLAUDE.md first).
+- Often the cheapest reliable check, for a project with its own test framework: from node:test, write a test file in that framework (for example Vitest, using the project's own mocking patterns) into the checkout under FACTORY_SUBJECT, run the project's runner on just that file (for example \`npx vitest run <file>\` with cwd in the right package), assert it exits 0, and delete the file afterwards. Put each case in its own node:test test() so failures are specific.
 - Test the contract exactly and completely: every output field, format, ordering rule, boundary, error path and exit code it states, with inputs that make a wrong comparison, a wrong count or an off-by-one show up.
 - Don't test what the contract leaves open (help text wording, styling, internal names). Two different correct implementations must both pass.
 - At least 5 separate test() cases. Only node built-ins in the checks themselves.
@@ -241,8 +243,8 @@ ${itemText}
 ${projectCheckRules(p)}
 
 # Deliverable
-Write the checks to \`${outPath}\` (one file). You are in a checkout of the project's main branch; read the code so your checks call it the way it really works.
-Then run them: ${p.setup ? `run \`${p.setup}\` first if it hasn't been run, then ` : ''}\`FACTORY_SUBJECT=$PWD node --test ${outPath}\`. The feature doesn't exist yet, so they must FAIL. Read the failures and make sure each fails because the feature is missing, not because of a bug in your checks. Do not implement the feature. Finish with a one-paragraph summary of what the checks cover.`;
+Write the checks to \`${outPath}\` (one file, at most about 500 lines). You are in a checkout of the project's main branch, with dependencies installed; read the code so your checks call it the way it really works. Write a first version early, run it, then refine: a session that runs out of time before writing the file produces nothing.
+Then run them: \`FACTORY_SUBJECT=$PWD node --test ${outPath}\`. The feature doesn't exist yet, so they must FAIL. Read the failures and make sure each fails because the feature is missing, not because of a bug in your checks. Do not implement the feature. Finish with a one-paragraph summary of what the checks cover.`;
 }
 
 export function projectStrengthenPrompt(p: ProjectBrief, itemText: string, currentChecks: string, survivors: string[], subject: string, outPath: string, score: number): string {

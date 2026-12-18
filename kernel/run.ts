@@ -14,7 +14,7 @@ import { config } from './config.ts';
 import { FactoryDb } from './db.ts';
 import { itemStatus, loadBacklog, pickNext, type BacklogItem } from './backlog.ts';
 import { authGuard, runAgent, type AgentResult, type RateLimitInfo } from './agent.ts';
-import { holdoutGate, runGates, type GateResult } from './gates.ts';
+import { holdoutGate, prepareWorktree, runGates, type GateResult } from './gates.ts';
 import { calibrate, type Calibration } from './calibrate.ts';
 import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, tag, type Ctx, type SessionVerdict } from './selfbacklog.ts';
 import { builderPrompt, projectBuilderPrompt, type ProjectBrief } from './prompts.ts';
@@ -222,6 +222,14 @@ class Factory {
         return 'billing';
       }
 
+      let setupMade: string[] = [];
+      if (!p.self && p.setup) {
+        phase('preparing');
+        const prep = await prepareWorktree(p, dir);
+        setupMade = prep.created;
+        ev('prepare', { ok: prep.ok, detail: prep.detail.slice(0, 1500), ...tag(p) });
+        if (!prep.ok) log(`  [${p.name}] setup failed before the build; the builder will see it`);
+      }
       phase('building');
       const brief = p.self ? undefined : (projectBrief(p) as unknown as ProjectBrief);
       const bp = await enginePrompt(
@@ -270,7 +278,7 @@ class Factory {
       }
       if (r.outcome === 'timeout') {
         keepAs = keep('failed');
-        await commitAll(dir, `factory job ${jobId} (timed out): ${item.title}`);
+        await commitAll(dir, `factory job ${jobId} (timed out): ${item.title}`, setupMade);
         end('failed', { failure: r.reason });
         return 'failed';
       }
@@ -279,6 +287,7 @@ class Factory {
       const changed = await commitAll(
         dir,
         `${item.title}${p.self ? ` (backlog ${item.id})` : ''}\n\nFactory-Job: ${jobId}${p.self ? '' : `\nFactory-Item: ${key}`}\nCo-Authored-By: Claude${r.model ? ` (${r.model})` : ''} <noreply@anthropic.com>`,
+        setupMade,
       );
       if (!changed) {
         end('failed', { failure: 'the builder finished without changing any files' });

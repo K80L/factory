@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
-import { changedFiles, changedFileStatus } from './git.ts';
+import { changedFiles, changedFileStatus, untrackedFiles } from './git.ts';
 import { makeScratch, runJailed } from './jail.ts';
 import type { BacklogItem } from './backlog.ts';
 import { engineGate } from './engine.ts';
@@ -246,4 +246,18 @@ export async function runGates(
     if (!g.ok) break; // later gates are pointless once one fails
   }
   return results;
+}
+
+/**
+ * Other projects: run the setup command in a fresh worktree before an agent
+ * session starts, so the session finds dependencies installed. (Inside Claude
+ * Code's sandbox some installs can't run: Prisma 5, for one, writes under ~.)
+ */
+export async function prepareWorktree(p: Project, dir: string): Promise<{ ok: boolean; detail: string; created: string[] }> {
+  if (p.self || !p.setup) return { ok: true, detail: 'no setup', created: [] };
+  const before = new Set(await untrackedFiles(dir));
+  const r = await runProjectCommand(p, dir, p.setup, config.setupTimeoutMs);
+  // Files setup made (a copied .env, generated code...) aren't the builder's work.
+  const created = (await untrackedFiles(dir)).filter((f) => !before.has(f));
+  return { ok: r.ok, detail: r.ok ? 'setup done' : tail(r.out, 1500), created };
 }

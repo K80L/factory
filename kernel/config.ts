@@ -61,6 +61,8 @@ export const config = {
   // Stop proposing after this many factory-written items in a row end stuck or parked.
   proposalHaltStreak: num('FACTORY_PROPOSAL_HALT_STREAK', 3),
   plannerTimeoutMs: num('FACTORY_PLANNER_TIMEOUT_MIN', 20) * 60_000,
+  // Examiners on other projects read a whole unfamiliar app first.
+  projectExaminerTimeoutMs: num('FACTORY_PROJECT_EXAMINER_TIMEOUT_MIN', 45) * 60_000,
 
   // Mutation testing of hidden checks: share of planted bugs they must catch
   // before work on a factory-written item merges.

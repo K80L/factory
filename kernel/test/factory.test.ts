@@ -572,3 +572,18 @@ for (const [scenario, ok] of [['addmig', true], ['editmig', false]] as const) {
     }
   });
 }
+
+test('projects: an examiner that runs out of time gets another round, not a factory error', () => {
+  const s = sandbox('greet', { noItems: true });
+  const side = sideProject(s);
+  const r = s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'slow,good', FACTORY_PROJECT_EXAMINER_TIMEOUT_MIN: '0.05', FACTORY_SELF_SHARE: '0' });
+  assert.equal(r.code, 0, r.out);
+  assert.ok(!fs.existsSync(path.join(s.root, '.factory/STOP')), 'no hard stop');
+  const exams = events(s, 'exam').filter((e) => e.project === 'side');
+  assert.match(exams[0].reason, /ran out of time/);
+  assert.equal(exams[1].ok, true);
+  assert.ok(fs.existsSync(path.join(side.dir, 'backlog/001-greeter.md')));
+  const retry = fs.readFileSync(path.join(s.state, 'exam-prompt-2.txt'), 'utf8');
+  assert.match(retry, /ran out of time/);
+  assert.match(retry, /dependencies installed/);
+});
