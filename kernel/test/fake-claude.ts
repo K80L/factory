@@ -13,6 +13,7 @@
 //   overage   extra usage in use
 //   apikey    session billed through an API key
 // FAKE_AUTH=console makes `auth status` report a Console (API) login.
+// FAKE_COST sets each session's total_cost_usd (default 0.42; proposer 0.1).
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -41,6 +42,7 @@ const scenario = scenarios[Math.min(rn, scenarios.length - 1)];
 const prompt = process.argv[process.argv.indexOf('-p') + 1];
 fs.writeFileSync(path.join(state, `prompt-${n + 1}.txt`), prompt);
 fs.writeFileSync(path.join(state, `args-${n + 1}.json`), JSON.stringify(process.argv.slice(2)));
+fs.writeFileSync(path.join(state, `env-${n + 1}.json`), JSON.stringify(Object.keys(process.env)));
 fs.writeFileSync(path.join(state, `${role}-prompt-${rn + 1}.txt`), prompt);
 
 const cwd = process.cwd();
@@ -59,9 +61,12 @@ const rateLimit = (extra: object = {}) =>
     },
   });
 const result = (text: string, isError = false) =>
-  out({ type: 'result', subtype: 'success', is_error: isError, result: text, total_cost_usd: 0.42, num_turns: 3, usage: { input_tokens: 100, output_tokens: 50 } });
+  out({ type: 'result', subtype: 'success', is_error: isError, result: text, total_cost_usd: Number(process.env.FAKE_COST ?? 0.42), num_turns: 3, usage: { input_tokens: 100, output_tokens: 50 } });
 
-out({ type: 'system', subtype: 'init', session_id: `fake-${n + 1}`, model: 'fake-model', apiKeySource: scenario === 'apikey' ? 'ANTHROPIC_API_KEY' : 'none', sandbox_enabled: true });
+// Like the real CLI: an apiKeyHelper in --settings makes the session bill through it.
+const settings = JSON.parse(process.argv[process.argv.indexOf('--settings') + 1] ?? '{}');
+const keySource = scenario === 'apikey' ? 'ANTHROPIC_API_KEY' : settings.apiKeyHelper ? 'apiKeyHelper' : 'none';
+out({ type: 'system', subtype: 'init', session_id: `fake-${n + 1}`, model: 'fake-model', apiKeySource: keySource, sandbox_enabled: true });
 
 const HELLO = "console.log('hello world');\n";
 const REAL_TEST = `import { test } from 'node:test';
@@ -84,7 +89,7 @@ if (role === 'propose') {
     rationale: 'Fake proposal for kernel tests.',
   };
   const p = scenario === 'skip' ? { ...greet, skip: true } : scenario === 'invalid' ? { ...greet, contract: 'too short' } : greet;
-  out({ type: 'result', subtype: 'success', is_error: false, result: 'proposed', structured_output: p, total_cost_usd: 0.1, num_turns: 2, usage: {} });
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'proposed', structured_output: p, total_cost_usd: Number(process.env.FAKE_COST ?? 0.1), num_turns: 2, usage: {} });
   process.exit(0);
 }
 

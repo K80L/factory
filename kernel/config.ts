@@ -48,7 +48,14 @@ export const config = {
   // Paths a builder may change. Anything else fails too.
   writablePaths: ['src/', 'test/', 'docs/'],
 
+  // Port of the factory line page that `npm run factory` serves on 127.0.0.1; 0 turns it off.
+  linePort: num('FACTORY_LINE_PORT', 4500),
   agentCmd: env.FACTORY_AGENT_CMD || 'claude',
+  // Opt-in API-key billing: the path of a Claude Code apiKeyHelper. Unset means
+  // sessions must run on a claude.ai subscription (the default billing guard).
+  apiKeyHelper: env.FACTORY_API_KEY_HELPER || undefined,
+  // With an API key, pause until local midnight once the day's sessions cost this much.
+  maxUsdPerDay: num('FACTORY_MAX_USD_PER_DAY', 100),
   model: env.FACTORY_MODEL || undefined, // unset = Claude Code's default model
   effort: env.FACTORY_EFFORT || undefined, // low | medium | high | xhigh | max; unset = Claude Code's default
 

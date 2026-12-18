@@ -21,8 +21,8 @@ if (process.platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec')) add
 else add('fail', `platform ${process.platform}: the jail needs macOS sandbox-exec`, 'run the factory on a Mac (a Linux backend is not built yet)');
 
 const auth = await authGuard();
-if (auth.ok) add('ok', `Claude Code logged in with a claude.ai subscription (${auth.plan})`);
-else add('fail', `billing guard: ${auth.reason}`, 'run `claude`, then /login with your claude.ai account (not an API key)');
+if (auth.ok) add('ok', config.apiKeyHelper ? `sessions bill an API key (${auth.plan})` : `Claude Code logged in with a claude.ai subscription (${auth.plan})`);
+else add('fail', `billing guard: ${auth.reason}`, config.apiKeyHelper ? 'fix FACTORY_API_KEY_HELPER (an absolute path to your apiKeyHelper command) or FACTORY_MAX_USD_PER_DAY (a number above 0)' : 'run `claude`, then /login with your claude.ai account (not an API key), or opt in to an API key with FACTORY_API_KEY_HELPER');
 
 const name = await git(['config', 'user.name'], config.root, true);
 const email = await git(['config', 'user.email'], config.root, true);

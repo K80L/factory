@@ -165,6 +165,7 @@ async function runExaminer(
     const out = `.exam/${outName}`;
     const timeoutMs = p.self ? config.plannerTimeoutMs : config.projectExaminerTimeoutMs;
     const r = await runAgent({
+      db: ctx.db,
       cwd: dir,
       prompt: await makePrompt(out),
       name: `factory ${label} ${p.self ? '' : `${p.name} `}${outName}`,
@@ -238,6 +239,7 @@ export async function proposeItem(ctx: Ctx, p: Project = selfProject()): Promise
     const withCard = (t: string) => (card ? `${t}\n\n${SCORECARD_NOTE}\n${card}` : t);
     const fallback = () => (brief ? projectProposerPrompt(brief, charter, summaries, snapshot) : withCard(proposerPrompt(charter, summaries, snapshot)));
     const r = await runAgent({
+      db,
       cwd: dir,
       prompt: (await enginePrompt(db, 'proposer', request, fallback)).prompt,
       name: p.self ? 'factory proposer' : `factory proposer (${p.name})`,

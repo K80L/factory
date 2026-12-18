@@ -2,7 +2,9 @@
 // Each test builds a throwaway repo with a copy of this kernel.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,6 +40,13 @@ interface Sandbox {
   run: (args: string[], extraEnv?: Record<string, string>) => { code: number | null; out: string };
   db: () => FactoryDb;
 }
+
+// The developer's own shell settings must not switch the tests into API-key mode.
+const cleanEnv = () => {
+  const env = { ...process.env };
+  for (const k of ['FACTORY_API_KEY_HELPER', 'FACTORY_MAX_USD_PER_DAY', 'FACTORY_LINE_PORT']) delete env[k];
+  return env;
+};
 
 function sandbox(scenarios: string, opts: { noItems?: boolean; engine?: string } = {}): Sandbox {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'factory-kt-')));
@@ -76,7 +85,7 @@ function sandbox(scenarios: string, opts: { noItems?: boolean; engine?: string }
         encoding: 'utf8',
         timeout: 120_000,
         env: {
-          ...process.env,
+          ...cleanEnv(),
           FACTORY_AGENT_CMD: wrapper,
           FACTORY_WORK_DIR: work,
           FAKE_STATE: state,
@@ -85,6 +94,7 @@ function sandbox(scenarios: string, opts: { noItems?: boolean; engine?: string }
           FACTORY_SELF_BACKLOG: '0',
           FACTORY_PROJECTS_DIR: path.join(base, 'projects'),
           FACTORY_CACHE_DIR: path.join(base, 'cache'),
+          FACTORY_LINE_PORT: '0',
           ...extraEnv,
         },
       });
@@ -209,6 +219,183 @@ test('headroom: high utilization pauses after the session', () => {
   assert.equal(db.jobs()[0].status, 'merged');
   assert.ok(Number(db.getState('paused_until')) > Date.now());
   assert.match(db.getState('paused_reason') ?? '', /headroom/);
+});
+
+// Opt-in API-key billing: sessions get the helper and must bill through it.
+const API = { FACTORY_API_KEY_HELPER: '/usr/bin/true', FAKE_AUTH: 'console' };
+const nextMidnight = () => {
+  const d = new Date();
+  d.setHours(24, 0, 0, 0);
+  return d.getTime();
+};
+
+test('api key: with FACTORY_API_KEY_HELPER, sessions bill through the helper and work merges', () => {
+  const s = sandbox('good');
+  const r = s.run(['--until-idle'], API);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(s.db().jobs()[0].status, 'merged');
+  assert.ok(!fs.existsSync(path.join(s.root, '.factory/STOP')));
+  const args: string[] = JSON.parse(fs.readFileSync(path.join(s.state, 'args-1.json'), 'utf8'));
+  assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).apiKeyHelper, '/usr/bin/true');
+});
+
+test('api key: without the opt-in, sessions get no helper', () => {
+  const s = sandbox('good');
+  s.run(['--until-idle']);
+  const args: string[] = JSON.parse(fs.readFileSync(path.join(s.state, 'args-1.json'), 'utf8'));
+  assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).apiKeyHelper, undefined);
+});
+
+test('api key: a session billed some other way still stops the factory', () => {
+  const s = sandbox('apikey');
+  s.run(['--until-idle'], API);
+  assert.match(s.db().jobs()[0].failure ?? '', /billing guard/);
+  assert.ok(fs.existsSync(path.join(s.root, '.factory/STOP')));
+});
+
+test('api key: a helper that is not executable stops the factory before any session', () => {
+  const s = sandbox('good');
+  s.run(['--until-idle'], { ...API, FACTORY_API_KEY_HELPER: path.join(s.base, 'missing') });
+  assert.ok(fs.existsSync(path.join(s.root, '.factory/STOP')));
+  assert.ok(!fs.existsSync(path.join(s.state, 'calls')), 'no session started');
+});
+
+test('api key: subscription extra-usage signals do not apply', () => {
+  const s = sandbox('overage');
+  const r = s.run(['--until-idle'], API);
+  assert.doesNotMatch(s.db().jobs()[0].failure ?? '', /billing guard/, r.out);
+  assert.ok(!fs.existsSync(path.join(s.root, '.factory/STOP')), r.out);
+});
+
+test('spend cap: reaching it pauses until midnight; a higher cap resumes', () => {
+  const s = sandbox('good');
+  const capped = { ...API, FAKE_COST: '0.42', FACTORY_MAX_USD_PER_DAY: '0.4' };
+  const before = nextMidnight();
+  s.run(['--until-idle'], capped);
+  let db = s.db();
+  assert.equal(db.jobs()[0].status, 'merged');
+  assert.ok([before, nextMidnight()].includes(Number(db.getState('paused_until'))), 'paused until midnight');
+  assert.match(db.getState('paused_reason') ?? '', /^daily spend cap: \$0\.42 of \$0\.4 spent today/);
+  assert.ok(!fs.existsSync(path.join(s.root, '.factory/STOP')), 'not a hard stop');
+  db.close();
+
+  // Still capped: another item waits, no session starts.
+  fs.writeFileSync(path.join(s.root, 'backlog/901-again.md'), ITEM.replace('id: 900', 'id: 901'));
+  fs.writeFileSync(path.join(s.root, 'holdout/901-again.test.ts'), HIDDEN);
+  s.run(['--until-idle'], capped);
+  assert.equal(fs.readFileSync(path.join(s.state, 'calls'), 'utf8'), '1');
+
+  // Restarted with a higher cap: the pause lifts and work goes on.
+  s.run(['--until-idle'], { ...capped, FACTORY_MAX_USD_PER_DAY: '10' });
+  db = s.db();
+  assert.ok(Number(fs.readFileSync(path.join(s.state, 'calls'), 'utf8')) > 1, 'sessions ran again');
+  assert.ok(Number(db.getState('paused_until') ?? 0) < Date.now(), 'no longer paused');
+  db.close();
+});
+
+test('spend cap: checked before every session, not only between jobs', () => {
+  const s = sandbox('good', { noItems: true });
+  const before = nextMidnight();
+  const r = s.run(['--until-idle'], { ...API, ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'good', FAKE_COST: '0.42', FACTORY_MAX_USD_PER_DAY: '0.4' });
+  assert.ok(fs.existsSync(path.join(s.state, 'calls-propose')), 'proposer ran');
+  assert.ok(!fs.existsSync(path.join(s.state, 'calls-exam')), `examiner did not start over the cap\n${r.out}`);
+  const db = s.db();
+  assert.match(db.getState('paused_reason') ?? '', /^daily spend cap/);
+  assert.ok(Number(db.getState('paused_until')) >= before);
+  db.close();
+});
+
+test('spend cap: unbilled subscription estimates earlier in the day do not count', () => {
+  const s = sandbox('good', { noItems: true });
+  const db = new FactoryDb(path.join(s.root, '.factory/factory.db'));
+  db.event('agent_result', { role: 'builder', outcome: 'done', cost_usd: 500 });
+  db.event('agent_result', { role: 'builder', outcome: 'done', cost_usd: 0.3, api_key: true });
+  db.close();
+  s.run(['--until-idle'], { ...API, FACTORY_MAX_USD_PER_DAY: '1' });
+  const after = s.db();
+  assert.ok(!(after.getState('paused_reason') ?? '').startsWith('daily spend cap'), 'only the $0.30 API session counts');
+  after.close();
+});
+
+test('spend cap: a bad cap value stops the factory before any session', () => {
+  const s = sandbox('good');
+  s.run(['--until-idle'], { ...API, FACTORY_MAX_USD_PER_DAY: '$150' });
+  assert.ok(fs.existsSync(path.join(s.root, '.factory/STOP')));
+  assert.ok(!fs.existsSync(path.join(s.state, 'calls')), 'no session started');
+});
+
+test('api key: sessions cannot read the helper or see its variable', () => {
+  const s = sandbox('good');
+  s.run(['--until-idle'], API);
+  const args: string[] = JSON.parse(fs.readFileSync(path.join(s.state, 'args-1.json'), 'utf8'));
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.ok(settings.permissions.deny.includes('Read(//usr/bin/true)'), 'Read tool denied');
+  assert.ok(settings.sandbox.credentials.files.some((f: { path: string; mode: string }) => f.path === '/usr/bin/true' && f.mode === 'deny'), 'sandboxed Bash denied');
+  const env: string[] = JSON.parse(fs.readFileSync(path.join(s.state, 'env-1.json'), 'utf8'));
+  assert.ok(!env.includes('FACTORY_API_KEY_HELPER'), 'not in the session environment');
+});
+
+test('api key: a relative helper path is refused before any session', () => {
+  const s = sandbox('good');
+  s.run(['--until-idle'], { ...API, FACTORY_API_KEY_HELPER: 'kernel/run.ts' });
+  assert.ok(fs.existsSync(path.join(s.root, '.factory/STOP')));
+  assert.ok(!fs.existsSync(path.join(s.state, 'calls')), 'no session started');
+});
+
+test('factory line: a bad port is refused before the factory starts', () => {
+  const s = sandbox('good');
+  const r = s.run(['--until-idle'], { FACTORY_LINE_PORT: '99999' });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /FACTORY_LINE_PORT must be a port number/);
+  assert.ok(!fs.existsSync(path.join(s.state, 'calls')), 'no session started');
+});
+
+test('api key: a directory is not accepted as the helper', () => {
+  const s = sandbox('good');
+  s.run(['--until-idle'], { ...API, FACTORY_API_KEY_HELPER: '/usr/bin' });
+  assert.ok(fs.existsSync(path.join(s.root, '.factory/STOP')));
+  assert.ok(!fs.existsSync(path.join(s.state, 'calls')), 'no session started');
+});
+
+test('spend cap: does not apply on a subscription', () => {
+  const s = sandbox('good');
+  s.run(['--until-idle'], { FAKE_COST: '500' });
+  const db = s.db();
+  assert.ok(!(db.getState('paused_reason') ?? '').startsWith('daily spend cap'));
+  db.close();
+});
+
+const freePort = async () => {
+  const srv = http.createServer().listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  const { port } = srv.address() as { port: number };
+  srv.close();
+  return port;
+};
+
+test('factory line: the factory serves the line page while it runs, and still exits when done', async () => {
+  const s = sandbox('good', { noItems: true });
+  const port = await freePort();
+  const env = { ...cleanEnv(), FACTORY_AGENT_CMD: path.join(s.base, 'claude'), FACTORY_WORK_DIR: path.join(s.base, 'work'), FAKE_STATE: s.state, FACTORY_SELF_BACKLOG: '0', FACTORY_PROJECTS_DIR: path.join(s.base, 'projects'), FACTORY_LINE_PORT: String(port) };
+  const child = spawn(process.execPath, ['--no-warnings', path.join(s.root, 'kernel/run.ts')], { env });
+  let out = '';
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (out += d));
+  try {
+    for (let i = 0; i < 100 && !/backlog empty/.test(out); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.match(out, new RegExp(`factory line at http://127.0.0.1:${port}`));
+    const res = await fetch(`http://127.0.0.1:${port}/api/line`);
+    assert.equal(res.status, 200);
+    assert.ok(!('error' in (await res.json())), 'line snapshot from the live database');
+  } finally {
+    child.kill('SIGINT');
+    child.kill('SIGINT');
+    if (child.exitCode === null) await once(child, 'exit');
+  }
+  // A run that ends on its own closes the page too, so the process exits.
+  const r = s.run(['--until-idle'], { FACTORY_LINE_PORT: String(port) });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /factory line at/);
 });
 
 test('status renders', () => {

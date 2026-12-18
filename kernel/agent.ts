@@ -1,13 +1,17 @@
 // Runs one Claude Code session headless and watches it.
 //
-// Billing guard: sessions must run on the claude.ai subscription login.
+// Billing guard: by default, sessions must run on the claude.ai subscription login.
 //  - API-key / proxy / cloud-provider env vars are removed from the child env.
 //  - `claude auth status` must report a claude.ai login before every session.
 //  - The session's init event must report apiKeySource "none" (subscription).
 //  - If a rate-limit event shows extra usage is enabled or in use, the session
 //    is killed and the factory stops.
+// With FACTORY_API_KEY_HELPER set, sessions instead bill through that
+// apiKeyHelper: the init event must report apiKeySource "apiKeyHelper", and no
+// session starts once the day's sessions have cost FACTORY_MAX_USD_PER_DAY.
 import fs from 'node:fs';
 import { config, SAFE_OVERAGE_STATUSES } from './config.ts';
+import type { FactoryDb } from './db.ts';
 import { run } from './proc.ts';
 import type { Project } from './project.ts';
 
@@ -21,6 +25,7 @@ const STRIP_ENV = [
 export function agentEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const k of STRIP_ENV) delete env[k];
+  delete env.FACTORY_API_KEY_HELPER; // sessions get it through --settings, never their Bash
   // Don't let the factory's sessions inherit this Claude Code session's identity.
   for (const k of Object.keys(env)) if (k.startsWith('CLAUDECODE') || k === 'CLAUDE_CODE_ENTRYPOINT') delete env[k];
   return env;
@@ -33,6 +38,20 @@ export interface AuthCheck {
 }
 
 export async function authGuard(): Promise<AuthCheck> {
+  if (config.apiKeyHelper) {
+    // `auth status` can't see a helper passed with --settings; each session's
+    // init event is the binding check.
+    // Claude Code runs the helper as a shell command from each session's worktree,
+    // so it must be an absolute path with no shell syntax in it.
+    let file = false;
+    try {
+      fs.accessSync(config.apiKeyHelper, fs.constants.X_OK);
+      file = fs.statSync(config.apiKeyHelper).isFile() && /^\/[\w./+@-]+$/.test(config.apiKeyHelper);
+    } catch {}
+    if (!file) return { ok: false, reason: `FACTORY_API_KEY_HELPER ${config.apiKeyHelper} is not an executable file at an absolute path (letters, digits and ._/+@- only)` };
+    if (!(config.maxUsdPerDay > 0)) return { ok: false, reason: `FACTORY_MAX_USD_PER_DAY must be a number above 0, not "${process.env.FACTORY_MAX_USD_PER_DAY}"` };
+    return { ok: true, plan: `API key via ${config.apiKeyHelper}, cap $${config.maxUsdPerDay}/day` };
+  }
   let r;
   try {
     r = await run(config.agentCmd, ['auth', 'status'], { env: agentEnv(), timeoutMs: 30_000 });
@@ -49,6 +68,35 @@ export async function authGuard(): Promise<AuthCheck> {
   if (s.authMethod !== 'claude.ai') return { ok: false, reason: `auth method is "${s.authMethod}", not a claude.ai subscription` };
   if (s.apiProvider && s.apiProvider !== 'firstParty') return { ok: false, reason: `API provider is "${s.apiProvider}"` };
   return { ok: true, plan: String(s.subscriptionType ?? s.planTier ?? 'unknown') };
+}
+
+/** Prefix of the pause reason the daily spend cap sets. */
+export const SPEND_CAP_REASON = 'daily spend cap';
+
+function localMidnight(now: number, days: number): number {
+  const d = new Date(now);
+  d.setHours(24 * days, 0, 0, 0);
+  return d.getTime();
+}
+
+/** What today's (local time) API-key sessions cost, from their agent_result events. */
+export function spentToday(db: FactoryDb, now = Date.now()): number {
+  const r = db.db
+    .prepare("select coalesce(sum(json_extract(data, '$.cost_usd')), 0) as c from events where kind = 'agent_result' and ts >= ? and json_extract(data, '$.api_key') = 1")
+    .get(localMidnight(now, 0)) as { c: number };
+  return Number(r.c);
+}
+
+/** With API-key billing, whether today's spend has reached the cap, and until when to wait. */
+export function spendCap(db: FactoryDb, now = Date.now()): { spent: number; until: number; reason: string } | undefined {
+  if (!config.apiKeyHelper) return undefined;
+  const spent = spentToday(db, now);
+  if (spent < config.maxUsdPerDay) return undefined;
+  return {
+    spent,
+    until: localMidnight(now, 1),
+    reason: `${SPEND_CAP_REASON}: $${spent.toFixed(2)} of $${config.maxUsdPerDay} spent today; resets at midnight, or restart with a higher FACTORY_MAX_USD_PER_DAY to continue now`,
+  };
 }
 
 export interface RateLimitInfo {
@@ -75,6 +123,10 @@ export interface AgentResult {
   outputTokens: number;
   rateLimit?: RateLimitInfo;
   structured?: unknown; // --json-schema output, when requested
+  /** Why to pause, when outcome is usage_limit for a reason other than the plan's limit. */
+  pauseReason?: string;
+  /** The session billed an API key through the helper (its spend counts toward the cap). */
+  apiKey?: boolean;
 }
 
 export type Emit = (kind: string, data: unknown) => void;
@@ -94,7 +146,11 @@ export function settingsFor(role: RoleOptions = {}): object {
   const deny = [...noEdit.map((d) => `Edit(/${d}/**)`), 'WebFetch', 'WebSearch'];
   // Hidden checks of every project (and other projects' state) stay out of reach.
   const hidden = [...new Set([config.holdoutDir, config.projectsDir, config.privateDir])].filter((d) => fs.existsSync(d));
-  if (!role.readHoldout) deny.unshift(...hidden.map((d) => `Read(/${d}/**)`));
+  // The API key helper (and the file it links to) stays out of every session's reach.
+  const real = (f: string) => (fs.existsSync(f) ? fs.realpathSync(f) : f);
+  const helper = config.apiKeyHelper ? [...new Set([config.apiKeyHelper, real(config.apiKeyHelper)])] : [];
+  const secret = [...(role.readHoldout ? [] : hidden), ...helper];
+  deny.unshift(...secret.map((d) => (helper.includes(d) ? `Read(/${d})` : `Read(/${d}/**)`)));
   const domains = p && !p.self && p.network ? p.allowHosts : [];
   return {
     sandbox: {
@@ -103,9 +159,10 @@ export function settingsFor(role: RoleOptions = {}): object {
       autoAllowBashIfSandboxed: true,
       allowUnsandboxedCommands: false,
       network: { strictAllowlist: true, allowedDomains: domains },
-      ...(role.readHoldout ? {} : { credentials: { files: hidden.map((path) => ({ path, mode: 'deny' })) } }),
+      ...(secret.length ? { credentials: { files: secret.map((path) => ({ path, mode: 'deny' })) } } : {}),
     },
     permissions: { deny },
+    ...(config.apiKeyHelper ? { apiKeyHelper: config.apiKeyHelper } : {}),
   };
 }
 
@@ -116,6 +173,8 @@ function briefInput(name: string, input: Record<string, unknown> | undefined): s
 }
 
 export async function runAgent(opts: {
+  /** The factory's database: today's spend is checked against the cap before the session starts. */
+  db: FactoryDb;
   cwd: string;
   prompt: string;
   name: string;
@@ -136,6 +195,10 @@ export async function runAgent(opts: {
   let limitHit = false;
   let result: Record<string, any> | undefined;
 
+  const cap = spendCap(opts.db);
+  if (cap) return { ...res, outcome: 'usage_limit', reason: cap.reason, resetsAt: cap.until, pauseReason: cap.reason };
+
+  const expectedKeySource = config.apiKeyHelper ? 'apiKeyHelper' : 'none';
   const args = [
     '-p', opts.prompt,
     '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
@@ -172,9 +235,10 @@ export async function runAgent(opts: {
     if (ev.type === 'system' && ev.subtype === 'init') {
       res.sessionId = ev.session_id;
       res.model = ev.model;
+      res.apiKey = ev.apiKeySource === 'apiKeyHelper';
       emit('agent_init', { model: ev.model, apiKeySource: ev.apiKeySource, sandbox: ev.sandbox_enabled, session: ev.session_id });
-      if (ev.apiKeySource !== 'none') {
-        billing = `session would bill through "${ev.apiKeySource}", not the subscription`;
+      if (ev.apiKeySource !== expectedKeySource) {
+        billing = `session would bill through "${ev.apiKeySource}", not ${config.apiKeyHelper ? 'FACTORY_API_KEY_HELPER' : 'the subscription'}`;
         return false;
       }
       if (ev.sandbox_enabled === false) {
@@ -185,11 +249,12 @@ export async function runAgent(opts: {
       const info: RateLimitInfo = ev.rate_limit_info ?? {};
       res.rateLimit = info;
       emit('rate_limit', info);
-      if (info.isUsingOverage === true) {
+      // Extra usage is a subscription concept; with an API key the spend cap applies instead.
+      if (!config.apiKeyHelper && info.isUsingOverage === true) {
         billing = 'session started using extra usage (billed beyond the plan)';
         return false;
       }
-      if (info.overageStatus && !SAFE_OVERAGE_STATUSES.includes(info.overageStatus)) {
+      if (!config.apiKeyHelper && info.overageStatus && !SAFE_OVERAGE_STATUSES.includes(info.overageStatus)) {
         billing = `extra usage is enabled on this account (overageStatus "${info.overageStatus}"); turn it off in claude.ai settings`;
         return false;
       }

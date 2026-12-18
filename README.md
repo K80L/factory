@@ -16,10 +16,10 @@ backlog/NNN.md ─► builder ─► commit ─► gates ─► calibrate ─►
 ## Run it
 
 ```bash
-npm run factory              # run until stopped
+npm run factory              # run until stopped; serves the factory line page and opens it in your browser
 npm run factory -- --once    # one job, then exit
 npm run watch                # live status in another terminal
-npm run line                 # animated factory line at http://127.0.0.1:4500 (read-only)
+npm run line                 # just the animated factory line page, http://127.0.0.1:4500 (read-only)
 node kernel/status.ts --job 3   # one job's full history, failure and builder summary
 npm run stop                 # stop after the current step (or Ctrl-C the factory)
 ```
@@ -131,7 +131,7 @@ To stop a project at a good point, run `npm run project -- pause <name> --after-
 | Silent stalls | Every step goes to `.factory/factory.db`; `npm run watch` shows it live. |
 | Usage limit marked as done | A usage limit marks the job `limited` (not an attempt) and pauses until the reset. |
 
-## Billing: subscription only
+## Billing: subscription by default
 
 - Each session runs `claude -p` with API-key, proxy and cloud-provider variables removed from its environment.
 - Before each session, `claude auth status` must report a claude.ai login.
@@ -141,6 +141,21 @@ To stop a project at a good point, run `npm run project -- pause <name> --after-
 
 `cost_usd` in the log is Claude Code's API-equivalent estimate. On a subscription it isn't billed.
 
+### Opt-in: an API key instead
+
+To bill an API key instead, set `FACTORY_API_KEY_HELPER` to the path of a Claude Code `apiKeyHelper` command:
+
+```bash
+FACTORY_API_KEY_HELPER=/path/to/key-helper npm run factory
+```
+
+- Each session gets the helper in its settings, and its first event must report `apiKeySource: "apiKeyHelper"`. Anything else hard-stops the factory, as before.
+- The claude.ai login and extra-usage checks don't apply. The 80% headroom pause only acts on usage windows a session reports, and API-key sessions report none.
+- A daily spend cap replaces them: once the API-key sessions started since local midnight have cost `FACTORY_MAX_USD_PER_DAY` (default $100, by their `cost_usd`), no new session starts and the factory pauses until midnight. `npm run status` shows the day's spend. To keep going sooner, restart with a higher cap; the pause lifts on start.
+- The cap is checked before each session, so the session running when it's reached finishes and can go over. The job or proposal it belonged to stops there and starts over after the reset.
+- A session's cost is known only when it ends normally. A session killed by its timeout, by Ctrl-C or by a crash isn't counted.
+- The cap is per machine: two machines on the same key can each spend it.
+
 ## Settings (environment variables)
 
 | Variable | Default | Meaning |
@@ -148,6 +163,9 @@ To stop a project at a good point, run `npm run project -- pause <name> --after-
 | `FACTORY_MODEL` | Claude Code default | model for all sessions |
 | `FACTORY_EFFORT` | Claude Code default | `low`…`max`; lower effort means shorter thinking and less usage per session |
 | `FACTORY_MAX_UTILIZATION` | `0.8` | pause when a usage window reaches this share |
+| `FACTORY_LINE_PORT` | `4500` | port of the factory line page `npm run factory` serves on 127.0.0.1; `0` turns it off |
+| `FACTORY_API_KEY_HELPER` | unset | opt-in: bill sessions through this `apiKeyHelper` command instead of the subscription |
+| `FACTORY_MAX_USD_PER_DAY` | `100` | with an API key, pause until midnight once the day's sessions cost this much |
 | `FACTORY_MAX_ATTEMPTS` | `3` | failed attempts before an item is `stuck` |
 | `FACTORY_SESSION_TIMEOUT_MIN` | `45` | kill a builder session after this long |
 | `FACTORY_WORK_DIR` | `~/.factory/work/<repo>` | where job worktrees go (other projects use its sibling `<name>/`) |

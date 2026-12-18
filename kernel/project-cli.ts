@@ -83,6 +83,7 @@ async function survey(db: FactoryDb, f: ProjectFile, goal: string | undefined): 
   try {
     console.log(`surveying ${f.name} (one read-only session; this takes a few minutes)…`);
     const r = await runAgent({
+      db,
       cwd: dir,
       prompt: surveyPrompt(f.name, goal),
       name: `factory survey (${f.name})`,
@@ -96,14 +97,14 @@ async function survey(db: FactoryDb, f: ProjectFile, goal: string | undefined): 
       role: { project: { ...p, network: false } },
     });
     process.stdout.write('\n');
-    db.event('agent_result', { role: 'survey', project: f.name, outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, turns: r.turns, model: r.model });
+    db.event('agent_result', { role: 'survey', project: f.name, outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, api_key: r.apiKey, turns: r.turns, model: r.model });
     if (r.outcome === 'billing') {
       fs.mkdirSync(config.stateDir, { recursive: true });
       fs.writeFileSync(config.stopFile, `${new Date().toISOString()} billing guard: ${r.reason}\n`);
       db.event('hard_stop', { reason: `billing guard: ${r.reason}` });
       fail(`STOPPED: billing guard: ${r.reason}`);
     }
-    if (r.outcome === 'usage_limit') fail(`usage limit reached; try again after ${r.resetsAt ? new Date(r.resetsAt).toLocaleString() : 'the reset'}`);
+    if (r.outcome === 'usage_limit') fail(`${r.pauseReason ?? 'usage limit reached'}; try again after ${r.resetsAt ? new Date(r.resetsAt).toLocaleString() : 'the reset'}`);
     if (r.outcome !== 'done') fail(`survey session ${r.outcome}: ${r.reason ?? ''}`);
     const s = r.structured as Survey | undefined;
     if (!s || typeof s.charter !== 'string' || s.charter.trim().length < 100) fail('survey returned no usable charter');

@@ -9,6 +9,7 @@ import { itemStatus, loadBacklog } from './backlog.ts';
 import { shouldPropose } from './selfbacklog.ts';
 import { itemKey, registeredProjects } from './project.ts';
 import { selfShare } from './scorecard.ts';
+import { spentToday } from './agent.ts';
 
 const args = process.argv.slice(2);
 const WATCH = args.includes('--watch');
@@ -48,8 +49,8 @@ function describe(e: EventRow): string {
       const color = d.status === 'merged' ? c.ok : d.status === 'failed' ? c.bad : c.warn;
       return color(`end: ${d.status}`) + (d.failure ? ' ' + c.dim(String(d.failure).split('\n')[0].slice(0, 90)) : '');
     }
-    case 'agent_init': return `session ${c.dim(String(d.session).slice(0, 8))} model ${d.model} billing ${d.apiKeySource === 'none' ? c.ok('subscription') : c.bad(d.apiKeySource)}`;
-    case 'agent_result': return `${d.role ?? 'builder'} session ${d.outcome} · ${d.turns} turns · ~$${Number(d.cost_usd ?? 0).toFixed(2)} API-equivalent`;
+    case 'agent_init': return `session ${c.dim(String(d.session).slice(0, 8))} model ${d.model} billing ${d.apiKeySource === 'none' ? c.ok('subscription') : d.apiKeySource === 'apiKeyHelper' ? 'API key' : c.bad(d.apiKeySource)}`;
+    case 'agent_result': return `${d.role ?? 'builder'} session ${d.outcome} · ${d.turns} turns · ~$${Number(d.cost_usd ?? 0).toFixed(2)} ${d.api_key ? 'billed' : 'API-equivalent'}`;
     case 'calibration': {
       const pct = Math.round(Number(d.score) * 100);
       const txt = `checks caught ${d.killed}/${d.total} planted bugs (${pct}%)`;
@@ -110,6 +111,13 @@ function render(): string {
         .join('   ');
       const extra = u.isUsingOverage ? c.bad('IN USE') : ['rejected', 'disabled'].includes(u.overageStatus) ? c.ok('off') : c.warn(String(u.overageStatus ?? 'unknown'));
       out.push(`${c.bold('usage')}    ${wins}   extra usage: ${extra}  ${c.dim(`as of ${ago(u.seen_at)} ago`)}`);
+    }
+
+    // From the database, so it shows even when this shell lacks the factory's settings.
+    const spent = spentToday(db);
+    if (config.apiKeyHelper || spent > 0) {
+      const txt = `$${spent.toFixed(2)} billed to the API key today${config.apiKeyHelper ? ` (cap $${config.maxUsdPerDay})` : ''}`;
+      out.push(`${c.bold('spend')}    ${config.apiKeyHelper && spent >= config.maxUsdPerDay ? c.warn(txt) : txt}`);
     }
 
     const jobs = db.jobs();
@@ -174,7 +182,7 @@ function render(): string {
     const cost = db.sumSessionCost();
     out.push(
       '',
-      `${c.bold('totals')}   ${jobs.length} jobs · ${c.ok(`${merged} merged`)} · ${jobs.filter((j) => j.status === 'failed').length} failed · ${jobs.filter((j) => ['limited', 'errored', 'aborted'].includes(j.status)).length} interrupted · ~$${cost.toFixed(2)} API-equivalent ${c.dim('(covered by subscription)')}`,
+      `${c.bold('totals')}   ${jobs.length} jobs · ${c.ok(`${merged} merged`)} · ${jobs.filter((j) => j.status === 'failed').length} failed · ${jobs.filter((j) => ['limited', 'errored', 'aborted'].includes(j.status)).length} interrupted · ~$${cost.toFixed(2)} API-equivalent ${c.dim(spent > 0 || config.apiKeyHelper ? '(see spend for what the API key was billed)' : '(covered by subscription)')}`,
     );
 
     out.push('', c.bold('recent'));

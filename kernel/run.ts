@@ -8,13 +8,14 @@
 //   node kernel/run.ts --once             run at most one job or proposal, then exit
 //   node kernel/run.ts --until-idle       exit when nothing is left to do
 //   node kernel/run.ts --reset-proposals  resume proposing after a halt
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { config } from './config.ts';
 import { FactoryDb } from './db.ts';
 import { itemStatus, loadBacklog, pickNext, type BacklogItem } from './backlog.ts';
-import { authGuard, runAgent, type AgentResult, type RateLimitInfo } from './agent.ts';
+import { authGuard, runAgent, spendCap, SPEND_CAP_REASON, type AgentResult, type RateLimitInfo } from './agent.ts';
 import { holdoutGate, prepareWorktree, runGates, type GateResult } from './gates.ts';
 import { calibrate, type Calibration } from './calibrate.ts';
 import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, tag, type Ctx, type SessionVerdict } from './selfbacklog.ts';
@@ -25,6 +26,7 @@ import { conflicts, describeRole, dropClaim, machineRole, runs, writeClaim, type
 import { allProjects, branchPrefix, itemKey, projectBrief, readProjectFile, splitKey, stateKey, writeProjectFile, type Project } from './project.ts';
 import { enginePrompt, markEngineGood, maybeRollback } from './engine.ts';
 import { commitAll, createWorktree, fastForwardMain, git, headSha, rebaseOnto, removeWorktree } from './git.ts';
+import { createWatch } from './watch.ts';
 
 const argv = new Set(process.argv.slice(2));
 const ONCE = argv.has('--once');
@@ -166,14 +168,14 @@ class Factory {
 
   /** Bookkeeping and billing/usage policy for proposer and examiner sessions. */
   afterSession(role: string, r: AgentResult, jobId: number | null, p?: Project): SessionVerdict {
-    this.db.event('agent_result', { role, outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, turns: r.turns, model: r.model, ...(p ? tag(p) : {}) }, jobId);
+    this.db.event('agent_result', { role, outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, api_key: r.apiKey, turns: r.turns, model: r.model, ...(p ? tag(p) : {}) }, jobId);
     this.applyHeadroom(r.rateLimit);
     if (r.outcome === 'billing') {
       this.hardStop(`billing guard: ${r.reason}`);
       return 'billing';
     }
     if (r.outcome === 'usage_limit') {
-      this.pause(r.resetsAt && r.resetsAt > Date.now() ? r.resetsAt + 60_000 : Date.now() + config.limitFallbackWaitMs, 'usage limit reached');
+      this.pause(r.resetsAt && r.resetsAt > Date.now() ? r.resetsAt + 60_000 : Date.now() + config.limitFallbackWaitMs, r.pauseReason ?? 'usage limit reached');
       return 'limited';
     }
     if (r.outcome !== 'done') log(`${role} session ${r.outcome}: ${r.reason ?? ''}`);
@@ -274,6 +276,7 @@ class Factory {
       );
       if (bp.source === 'fallback') log(`engine unavailable (${bp.error}); using built-in prompt`);
       const r = await runAgent({
+        db,
         cwd: dir,
         prompt: bp.prompt,
         name: `factory job ${jobId} (${key})`,
@@ -291,7 +294,7 @@ class Factory {
         output_tokens: r.outputTokens,
         summary: r.text.slice(0, 4000),
       });
-      ev('agent_result', { role: 'builder', outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, turns: r.turns, model: r.model, ...tag(p) });
+      ev('agent_result', { role: 'builder', outcome: r.outcome, reason: r.reason, cost_usd: r.costUsd, api_key: r.apiKey, turns: r.turns, model: r.model, ...tag(p) });
       this.applyHeadroom(r.rateLimit);
 
       if (r.outcome === 'billing') {
@@ -302,7 +305,7 @@ class Factory {
       if (r.outcome === 'usage_limit') {
         // Not the builder's fault: doesn't count as an attempt, never marked done.
         end('limited', { failure: r.reason });
-        this.pause(r.resetsAt && r.resetsAt > Date.now() ? r.resetsAt + 60_000 : Date.now() + config.limitFallbackWaitMs, 'usage limit reached');
+        this.pause(r.resetsAt && r.resetsAt > Date.now() ? r.resetsAt + 60_000 : Date.now() + config.limitFallbackWaitMs, r.pauseReason ?? 'usage limit reached');
         return 'limited';
       }
       if (r.outcome === 'error') {
@@ -554,6 +557,14 @@ class Factory {
           stopReason = signalled ? 'signal' : 'STOP file';
           break;
         }
+        // A spend-cap pause lifts as soon as the cap is no longer reached (a restart with a higher cap).
+        if ((db.getState('paused_reason') ?? '').startsWith(SPEND_CAP_REASON) && !spendCap(db)) {
+          db.setState('paused_until', null);
+          db.setState('paused_reason', null);
+          log(`spend cap not reached ($${config.maxUsdPerDay}/day); resuming`);
+        }
+        const cap = spendCap(db);
+        if (cap && Number(db.getState('paused_until') ?? 0) < cap.until) this.pause(cap.until, cap.reason);
         const pausedUntil = Number(db.getState('paused_until') ?? 0);
         if (pausedUntil > Date.now()) {
           if (ONCE || UNTIL_IDLE) {
@@ -692,6 +703,10 @@ async function main(): Promise<void> {
     console.error(`remove ${path.relative(process.cwd(), config.stopFile)} to start it again`);
     process.exit(1);
   }
+  if (!(Number.isInteger(config.linePort) && config.linePort >= 0 && config.linePort <= 65535)) {
+    console.error(`FACTORY_LINE_PORT must be a port number (0 turns the page off), not "${process.env.FACTORY_LINE_PORT}"`);
+    process.exit(1);
+  }
   acquireLock();
   const onSignal = () => {
     if (signalled) process.exit(130); // second Ctrl-C: leave now (next start cleans up)
@@ -700,9 +715,19 @@ async function main(): Promise<void> {
   };
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
+  // The read-only factory line page runs alongside; without it the factory still runs.
+  const line = config.linePort ? createWatch() : undefined;
+  line?.on('error', (e) => log(`factory line page not started: ${e.message}`));
+  line?.listen(config.linePort, '127.0.0.1', () => {
+    const url = `http://127.0.0.1:${config.linePort}`;
+    log(`factory line at ${url}`);
+    // Started by hand in a terminal: open it in the browser (not for tests or background runs).
+    if (process.stdout.isTTY && process.platform === 'darwin') spawn('open', [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+  });
   try {
     await new Factory().loop();
   } finally {
+    line?.close();
     releaseLock();
   }
 }
