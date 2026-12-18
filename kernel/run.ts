@@ -8,6 +8,7 @@
 //   node kernel/run.ts --once             run at most one job or proposal, then exit
 //   node kernel/run.ts --until-idle       exit when nothing is left to do
 //   node kernel/run.ts --reset-proposals  resume proposing after a halt
+//   node kernel/run.ts <git url>          work only on that repo (cloned and registered if new)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,8 +28,10 @@ import { allProjects, branchPrefix, itemKey, projectBrief, readProjectFile, spli
 import { enginePrompt, markEngineGood, maybeRollback } from './engine.ts';
 import { commitAll, createWorktree, fastForwardMain, git, headSha, rebaseOnto, removeWorktree } from './git.ts';
 import { createWatch } from './watch.ts';
+import { resolveTarget, type Target } from './target.ts';
 
 const argv = new Set(process.argv.slice(2));
+const TARGETS = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const ONCE = argv.has('--once');
 const UNTIL_IDLE = argv.has('--until-idle');
 const TAKE_OVER = argv.has('--take-over');
@@ -78,8 +81,10 @@ class Factory {
   consecutiveErrors = 0;
   claimed = false;
 
-  constructor() {
+  constructor(target?: Target) {
     this.db = new FactoryDb(config.dbPath);
+    // A repo named on the command line replaces this machine's role for the run.
+    if (target) this.role = { ...this.role, self: target.self, projects: target.self ? [] : [target.name], configured: true };
   }
 
   setPhase(phase: string): void {
@@ -117,6 +122,33 @@ class Factory {
         log(`project ${name} skipped: ${e.message}`);
       }
     });
+  }
+
+  /**
+   * Items whose merge commit is on a project's main, from any machine (job
+   * history is per machine), are recorded as merged:<key> so they count as done.
+   * The factory's own merges end their subject with "(backlog <id>)"; other
+   * projects' carry a "Factory-Item: <name>:<id>" trailer. Both carry a
+   * "Factory-Job:" trailer, so a human commit mentioning an item doesn't count.
+   */
+  async noteMerges(projects: Project[]): Promise<void> {
+    for (const p of projects) {
+      const grep = p.self ? '(backlog ' : 'Factory-Item: ';
+      let out: string;
+      try {
+        out = await git(['log', '-F', `--grep=${grep}`, '--format=%x01%B', p.main, '--'], p.root);
+      } catch (e) {
+        log(`[${p.name}] can't read ${p.main}'s history to find finished items: ${(e as Error).message}`);
+        continue;
+      }
+      for (const msg of out.split('\x01')) {
+        if (!/^Factory-Job: \d+\s*$/m.test(msg)) continue;
+        const key = p.self ? /\(backlog ([\w-]+)\)\s*$/.exec(msg.split('\n')[0])?.[1] : /^Factory-Item: (\S+)\s*$/m.exec(msg)?.[1];
+        if (!key || (!p.self && !key.startsWith(`${p.name}:`)) || this.db.getState(`merged:${key}`)) continue;
+        this.db.setState(`merged:${key}`, '1');
+        if (!this.db.jobsForItem(key).some((j) => j.status === 'merged')) log(`item ${key} is already merged on ${p.main} (another machine's work); skipping it`);
+      }
+    }
   }
 
   /** Projects winding down that have nothing left to build are paused. */
@@ -577,6 +609,7 @@ class Factory {
         }
         await this.sync(this.projects());
         const all = this.projects();
+        await this.noteMerges(all);
         this.windDown(all);
         if (Number(db.getState('paused_until') ?? 0) > Date.now()) continue;
         // The 20% rule: while another project is active, the factory's own
@@ -707,7 +740,31 @@ async function main(): Promise<void> {
     console.error(`FACTORY_LINE_PORT must be a port number (0 turns the page off), not "${process.env.FACTORY_LINE_PORT}"`);
     process.exit(1);
   }
+  if (TARGETS.length > 1) {
+    console.error(`one repository at a time, not ${TARGETS.length}: ${TARGETS.join(' ')}`);
+    process.exit(1);
+  }
   acquireLock();
+  let target: Target | undefined;
+  if (TARGETS[0]) {
+    try {
+      // Registrations come from the private repo: get other machines' first.
+      const pb = config.sync ? await currentBranch(config.privateDir) : null;
+      if (pb) {
+        await commitPrivate(config.privateDir, `Factory state from ${os.hostname().split('.')[0]}`);
+        const r = await syncBranch(config.privateDir, pb, { push: true, rebase: true });
+        // Diverged: registering here could conflict with another machine's. Offline: go on, as the loop does.
+        if (r.state === 'diverged') throw new Error(`private repo: ${r.detail}`);
+        if (r.state === 'error') log(`sync private: ${r.detail}`);
+      }
+      target = await resolveTarget(TARGETS[0], log); // registering a new repo exits on failure
+    } catch (e) {
+      console.error((e as Error).message);
+      releaseLock();
+      process.exit(1);
+    }
+    log(`working only on ${target.self ? 'the factory itself' : target.name} (${TARGETS[0]})`);
+  }
   const onSignal = () => {
     if (signalled) process.exit(130); // second Ctrl-C: leave now (next start cleans up)
     signalled = true;
@@ -725,7 +782,7 @@ async function main(): Promise<void> {
     if (process.stdout.isTTY && process.platform === 'darwin') spawn('open', [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
   });
   try {
-    await new Factory().loop();
+    await new Factory(target).loop();
   } finally {
     line?.close();
     releaseLock();

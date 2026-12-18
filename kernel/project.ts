@@ -47,6 +47,8 @@ export interface Project {
 export interface ProjectFile {
   name: string;
   root: string;
+  /** The origin URL, so `npm run factory <url>` finds the project and can clone it on any machine. */
+  url?: string;
   main: string;
   setup: string | null;
   test: string | null;
@@ -111,14 +113,17 @@ export function projectDir(name: string): string {
 
 /**
  * Where a project's checkout is on this machine: ~/.factory/roots.json wins,
- * then project.json's root ("~/..." means the home directory).
+ * then project.json's root ("~/..." means the home directory). If neither is
+ * a checkout here, the factory's own clone in config.reposDir, when it has one.
  */
 export function resolveRoot(name: string, root: string): string {
   try {
     const o = JSON.parse(fs.readFileSync(config.rootsFile, 'utf8'));
     if (typeof o?.[name] === 'string') root = o[name];
   } catch {}
-  return root === '~' || root.startsWith('~/') ? path.join(os.homedir(), root.slice(1)) : root;
+  const resolved = root === '~' || root.startsWith('~/') ? path.join(os.homedir(), root.slice(1)) : root;
+  const clone = path.join(config.reposDir, name);
+  return !fs.existsSync(path.join(resolved, '.git')) && fs.existsSync(path.join(clone, '.git')) ? clone : resolved;
 }
 
 /** The form of a path to store in project.json: under the home directory, "~/...". */

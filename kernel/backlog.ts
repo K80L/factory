@@ -67,7 +67,8 @@ export function loadBacklog(backlogDir: string, holdoutDir: string): BacklogItem
 /** `key` is the id the item's jobs are recorded under (see itemKey in project.ts). */
 export function itemStatus(db: FactoryDb, item: BacklogItem, maxAttempts: number, key = item.id): ItemStatus {
   const jobs = db.jobsForItem(key);
-  if (jobs.some((j) => j.status === 'merged')) return 'done';
+  // merged:<key>: its merge is on main, maybe from another machine (see noteMerges in run.ts).
+  if (db.getState(`merged:${key}`) || jobs.some((j) => j.status === 'merged')) return 'done';
   if (jobs.some((j) => j.status === 'running')) return 'running';
   if (db.getState(`parked:${key}`)) return 'parked';
   if (jobs.filter((j) => j.status === 'failed').length >= maxAttempts) return 'stuck';

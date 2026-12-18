@@ -27,6 +27,8 @@ export const config = {
   dbPath: path.join(root, '.factory', 'factory.db'),
   stopFile: path.join(root, '.factory', 'STOP'),
   lockFile: path.join(root, '.factory', 'run.lock'),
+  // Checkouts the factory cloned itself (`npm run factory <url>`), one per project; gitignored.
+  reposDir: path.join(root, '.factory', 'repos'),
   // Builder worktrees live outside the repo so agents can't edit the main checkout.
   workDir: env.FACTORY_WORK_DIR || path.join(os.homedir(), '.factory', 'work', path.basename(root)),
   // Other projects the factory works on (see kernel/project.ts).

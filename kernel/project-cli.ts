@@ -141,7 +141,7 @@ async function verify(f: ProjectFile): Promise<{ setup: 'ok' | 'failed' | 'none'
   }
 }
 
-async function add(pos: string[], opts: Record<string, string | true>): Promise<void> {
+export async function add(pos: string[], opts: Record<string, string | true>): Promise<void> {
   if (!pos[0]) fail('usage: project add <path> [--name N] [--goal "..."] [--branch B] [--setup CMD] [--test CMD] [--no-network] [--no-survey]');
   const root = fs.realpathSync(path.resolve(pos[0]));
   if ((await git(['rev-parse', '--show-toplevel'], root, true)) !== root) fail(`${root} is not the top of a git repository`);
@@ -160,10 +160,13 @@ async function add(pos: string[], opts: Record<string, string | true>): Promise<
     if (pausedUntil > Date.now() && !opts['no-survey']) {
       fail(`the factory is paused until ${new Date(pausedUntil).toLocaleString()} (${db.getState('paused_reason')}), so no session can start. Try again then, or pass --no-survey with --setup and --test.`);
     }
-    const hasOrigin = (await git(['remote', 'get-url', 'origin'], root, true)) !== '';
+    const origin = await git(['remote', 'get-url', 'origin'], root, true);
+    const hasOrigin = origin !== '';
     const f: ProjectFile = {
       name,
       root: portableRoot(root),
+      // Never record a URL with a password or token in it: project.json is synced to every machine.
+      ...(hasOrigin && !/^https?:\/\/[^/]*@/i.test(origin) ? { url: origin } : {}),
       push: hasOrigin && !opts['no-push'],
       main,
       setup: (opts.setup as string) || null,
@@ -268,25 +271,27 @@ function remove(name: string | undefined): void {
   console.log(`${name} unregistered. Its repository is untouched; its backlog, charter and hidden checks were moved to ${dest}`);
 }
 
-const { pos, opts } = parse(process.argv.slice(2));
-const cmd = pos.shift();
-switch (cmd) {
-  case 'add':
-    await add(pos, opts);
-    break;
-  case 'list':
-  case undefined:
-    list();
-    break;
-  case 'pause':
-    setPaused(pos[0], true, !!opts['after-current']);
-    break;
-  case 'resume':
-    setPaused(pos[0], false);
-    break;
-  case 'remove':
-    remove(pos[0]);
-    break;
-  default:
-    fail(`unknown command "${cmd}". Commands: add, list, pause, resume, remove`);
+if (import.meta.main) {
+  const { pos, opts } = parse(process.argv.slice(2));
+  const cmd = pos.shift();
+  switch (cmd) {
+    case 'add':
+      await add(pos, opts);
+      break;
+    case 'list':
+    case undefined:
+      list();
+      break;
+    case 'pause':
+      setPaused(pos[0], true, !!opts['after-current']);
+      break;
+    case 'resume':
+      setPaused(pos[0], false);
+      break;
+    case 'remove':
+      remove(pos[0]);
+      break;
+    default:
+      fail(`unknown command "${cmd}". Commands: add, list, pause, resume, remove`);
+  }
 }

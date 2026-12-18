@@ -77,6 +77,16 @@ test('prints hello world', () => {
 });
 `;
 
+// The first look at a new project (`project add`): a plain charter, no setup or tests.
+if (name.includes('survey')) {
+  const survey = {
+    about: 'A repository the kernel tests cloned and registered.', stack: 'Node', setup: '', test: '', protected: [], append_only: [],
+    charter: '# cloned\n\nA small project for kernel tests. Build small, useful, well-tested commands one at a time, with exact contracts.\n',
+  };
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'surveyed', structured_output: survey, total_cost_usd: 0.1, num_turns: 2, usage: {} });
+  process.exit(0);
+}
+
 if (role === 'propose') {
   rateLimit();
   const greet = {

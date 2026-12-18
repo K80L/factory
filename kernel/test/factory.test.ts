@@ -939,3 +939,153 @@ test('projects: wind-down finishes the backlog, proposes nothing new, then pause
   assert.equal(after.wind_down, undefined);
   assert.match(r.out, /wound down/);
 });
+
+// ── npm run factory <url>: work only on that repo ───────────────────────────
+
+test('target: one repository, however its URL is spelled', async () => {
+  const { repoKey } = await import('../target.ts');
+  const k = repoKey('https://github.com/K80L/factory');
+  for (const u of ['git@github.com:K80L/factory.git', 'git@github.com:/K80L/factory', 'https://github.com/k80l/factory.git/', 'ssh://git@github.com/K80L/factory']) assert.equal(repoKey(u), k, u);
+  assert.notEqual(repoKey('https://github.com/K80L/cookbook'), k);
+  assert.equal(repoKey('not a url'), undefined);
+});
+
+test('target: the factory\'s own URL works on the factory only', () => {
+  const s = sandbox('good');
+  sideProject(s, { items: true });
+  const bare = withOrigin(s);
+  const r = s.run([bare, '--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /working only on the factory itself/);
+  const db = s.db();
+  assert.deepEqual(db.jobs().map((j) => [j.item_id, j.status]), [['900', 'merged']]);
+  db.close();
+});
+
+test('target: a registered project\'s URL works on that project only', () => {
+  const s = sandbox('good');
+  const side = sideProject(s, { items: true });
+  const bare = withOrigin(s, side.root, 'side.git');
+  const r = s.run([`file://${bare}`, '--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /working only on side/);
+  assert.match(r.out, /factory up .* on [a-z0-9-]+: side;/, 'the run claims only side');
+  const db = s.db();
+  assert.deepEqual(db.jobs().map((j) => [j.item_id, j.status]), [['side:001', 'merged']]);
+  db.close();
+  assert.equal(JSON.parse(fs.readFileSync(path.join(side.dir, 'project.json'), 'utf8')).url, `file://${bare}`, 'url filled in for other machines');
+});
+
+test('target: a project with no url and no checkout here is not guessed at', () => {
+  const s = sandbox('good', { noItems: true });
+  const side = sideProject(s);
+  const file = path.join(side.dir, 'project.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), root: path.join(s.base, 'elsewhere') }));
+  const r = s.run(['https://github.com/someone/side', '--until-idle']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /can't tell whether side is this repository/);
+  assert.ok(!fs.existsSync(path.join(s.root, '.factory/repos')), 'nothing cloned');
+});
+
+test('target: a project whose checkout has no origin is not mistaken for a missing one', () => {
+  const s = sandbox('good', { noItems: true });
+  sideProject(s); // a checkout here, no origin, no url
+  const r = s.run(['https://x@github.com/someone/thing', '--until-idle']);
+  assert.match(r.out, /password or token/, 'a user in an https URL counts as a credential');
+  const again = s.run(['/no/such/repo', '--until-idle']);
+  assert.doesNotMatch(again.out, /can't tell whether side/);
+});
+
+test('target: a URL with a token in it is refused', () => {
+  const s = sandbox('good');
+  const r = s.run(['https://x-access-token:ghp_secret@github.com/someone/thing', '--until-idle']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /password or token/);
+  assert.doesNotMatch(r.out, /ghp_secret/);
+});
+
+test('target: a registered project without a checkout here is cloned into .factory/repos', () => {
+  const s = sandbox('good', { noItems: true });
+  const side = sideProject(s, { items: true });
+  const bare = withOrigin(s, side.root, 'side.git');
+  const file = path.join(side.dir, 'project.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), root: path.join(s.base, 'elsewhere'), url: bare }));
+  const r = s.run([bare, '--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  const clone = path.join(s.root, '.factory/repos/side');
+  assert.ok(onMain(clone, 'src/hello.ts'), 'built and merged in the clone');
+});
+
+test('target: a new repository is cloned and registered with a survey, once', () => {
+  const s = sandbox('good', { noItems: true });
+  const src = path.join(s.base, 'upstream'); // not base/fresh: that is the project's worktree folder
+  fs.mkdirSync(src);
+  fs.writeFileSync(path.join(src, 'README.md'), '# fresh\n');
+  git(src, 'init', '-q', '-b', 'main');
+  git(src, 'add', '-A');
+  git(src, 'commit', '-q', '-m', 'init');
+  const bare = withOrigin(s, src, 'fresh.git');
+  const r = s.run([bare, '--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  const clone = path.join(s.root, '.factory/repos/fresh');
+  assert.ok(fs.existsSync(path.join(clone, '.git')), 'cloned');
+  const f = JSON.parse(fs.readFileSync(path.join(s.base, 'projects/fresh/project.json'), 'utf8'));
+  assert.equal(f.url, bare);
+  assert.match(r.out, /working only on fresh/);
+  assert.equal(fs.readFileSync(path.join(s.state, 'calls'), 'utf8'), '1', 'one survey');
+  // Next time it already has the repo: no new clone or survey.
+  const again = s.run([bare, '--until-idle']);
+  assert.equal(again.code, 0, again.out);
+  assert.equal(fs.readFileSync(path.join(s.state, 'calls'), 'utf8'), '1');
+  assert.match(again.out, /working only on fresh/);
+});
+
+test('target: a bad URL is refused before anything runs', () => {
+  const s = sandbox('good');
+  const r = s.run(['not-a-url', '--until-idle']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /not a git repository URL/);
+  assert.ok(!fs.existsSync(path.join(s.state, 'calls')), 'no session started');
+});
+
+// ── Work merged on another machine ──────────────────────────────────────────
+
+test('several machines: an item merged on main elsewhere is done here too, not rebuilt', () => {
+  const s = sandbox('good');
+  // Another machine built item 900 and pushed its merge; this machine's job history is empty.
+  fs.mkdirSync(path.join(s.root, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(s.root, 'src/hello.ts'), "console.log('hello world');\n");
+  git(s.root, 'add', '-A');
+  git(s.root, 'commit', '-q', '-m', 'Hello (backlog 900)\n\nFactory-Job: 7');
+  // A human commit that only mentions an item doesn't count, nor does a proposal.
+  git(s.root, 'commit', '-q', '--allow-empty', '-m', 'Notes on the greeter (backlog 901)');
+  git(s.root, 'commit', '-q', '--allow-empty', '-m', 'Backlog 902: Greeter (proposed by the factory)\n\nFactory-Job: 1');
+  // A file named like the branch must not break reading its history.
+  fs.writeFileSync(path.join(s.root, 'main'), 'a file named main\n');
+  git(s.root, 'add', 'main');
+  git(s.root, 'commit', '-q', '-m', 'add a file called main');
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /item 900 is already merged on main/);
+  const db = s.db();
+  assert.equal(db.jobs().length, 0, 'nothing rebuilt');
+  assert.ok(!fs.existsSync(path.join(s.state, 'calls')), 'no session');
+  assert.equal(db.getState('merged:901'), undefined, 'a mention is not a merge');
+  assert.equal(db.getState('merged:902'), undefined, 'a proposal is not a merge');
+  db.close();
+});
+
+test('several machines: another project\'s item merged elsewhere is done here too', () => {
+  const s = sandbox('good', { noItems: true });
+  const side = sideProject(s, { items: true });
+  git(side.root, 'commit', '-q', '--allow-empty', '-m', 'Hello\n\nFactory-Job: 3\nFactory-Item: side:001');
+  // A trailer naming a different project doesn't count.
+  git(side.root, 'commit', '-q', '--allow-empty', '-m', 'Other\n\nFactory-Item: other:002');
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  const db = s.db();
+  assert.equal(db.jobs().length, 0, 'nothing rebuilt');
+  assert.equal(db.getState('merged:side:001'), '1');
+  assert.equal(db.getState('merged:other:002'), undefined);
+  db.close();
+});

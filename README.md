@@ -18,6 +18,7 @@ backlog/NNN.md ─► builder ─► commit ─► gates ─► calibrate ─►
 ```bash
 npm run factory              # run until stopped; serves the factory line page and opens it in your browser
 npm run factory -- --once    # one job, then exit
+npm run factory https://github.com/you/repo   # work only on that repo (see below)
 npm run watch                # live status in another terminal
 npm run line                 # just the animated factory line page, http://127.0.0.1:4500 (read-only)
 node kernel/status.ts --job 3   # one job's full history, failure and builder summary
@@ -25,6 +26,17 @@ npm run stop                 # stop after the current step (or Ctrl-C the factor
 ```
 
 A hard stop (billing guard, repeated errors, `npm run stop`) leaves `.factory/STOP`. The factory won't start again until you delete it.
+
+### One repo at a time
+
+`npm run factory <git url>` works only on that repository for this run, in place of `~/.factory/machine.json`, and claims only it.
+The URL can be written as `https://`, `git@host:` or `ssh://`, with or without `.git`.
+
+- The factory's own URL: it works on itself.
+- A registered project (matched by the `url` in its `project.json`, or its checkout's origin): it works on that project. If the project has no checkout on this machine, it's cloned into `.factory/repos/<name>` first.
+- Any other repository: it's cloned into `.factory/repos/<name>`, registered with `project add` (one survey session), then worked on. If registering fails, the clone stays for the next try.
+
+`.factory/` is gitignored. Clones in it go away with this checkout, and so would a project's merges if it doesn't push them (`"push": true` in its `project.json`, the default for a repo with an origin).
 
 ## Add work
 
@@ -104,6 +116,7 @@ npm run factory
 
   `self` means work on the factory itself (give that to one machine only). `projects` is a list of project names, or `"all"`. With no file, a machine runs everything. A running factory records its role in `private/machines/<name>.json` and removes it when it stops. A factory won't start if another machine has claimed the factory itself or one of its projects. If that machine crashed and left its claim behind, start with `npm run factory -- --take-over`. The private repo is rebased when two machines write to it, because each machine writes only its own files. `npm run doctor` shows the role and any overlap.
 - **Project paths** are stored as `~/projects/...`. If a checkout lives elsewhere on a machine, map it in `~/.factory/roots.json`: `{"cookbook": "/path/to/cookbook"}`.
+- **Finished work is read from git.** Job history is per machine, so before each round the factory reads each project's main: an item whose merge commit is there (subject ending `(backlog <id>)`, or a `Factory-Item:` trailer for other projects) counts as done, whichever machine built it.
 - **Each machine is billed to whoever is logged in to Claude Code there.** The billing guard and the 80% headroom apply per account. Job history (`.factory/factory.db`) stays on each machine, so the scorecard and the 20% cap count local work only.
 - **Pushing a project pushes its main branch.** If the project deploys from main, every merge goes live.
 
