@@ -8,7 +8,8 @@ A software factory that builds and improves itself. An orchestrator (`kernel/`) 
 |---|---|---|
 | `kernel/` | humans only | orchestrator, billing guard, sandbox, gates, event log. **Protected.** |
 | `backlog/` | kernel and humans | work items (`NNN-name.md`) and `_charter.md`. Proposed items are committed by the kernel, never by a builder. **Protected.** |
-| `holdout/` | humans only | hidden acceptance checks per item. Not in git; builders can't read it. **Protected.** |
+| `private/` | humans and kernel | a separate private git repo: `holdout/` (hidden checks per item) and `projects/` (other projects). Not in this repo; builders can't read it. **Protected.** |
+| `holdout/` | humans only | where hidden checks live when there's no `private/`. Not in git. **Protected.** |
 | `CLAUDE.md`, `package.json`, `.gitignore`, `.claude/` | humans only | **Protected.** |
 | `src/` | factory | everything the factory builds |
 | `test/` | factory | tests for `src/` |
@@ -45,7 +46,7 @@ The factory also works on other git repositories, registered with `npm run proje
 
 ## Event kinds in the log
 
-`factory_start`, `factory_stop`, `idle`, `pause`, `hard_stop`, `job_start`, `phase`, `agent_init`, `tool`, `say`, `rate_limit`, `api_retry`, `agent_result` (with `role`: builder, proposer, examiner), `gate`, `calibration` (with `score`, `killed`, `total`), `job_end`, `merge`, `proposal`, `exam`, `item_added`, `item_parked`, `proposal_streak`, `proposals_reset`, `engine` (with `op`, `source`: engine or fallback, `version`, `error`), `engine_rollback`, `engine_unpinned`, `project_added`, `self_share` (with `share`, `cap`, `held`). `agent_result` also has role `survey` (the first look at a new project). `data` is a JSON string.
+`factory_start`, `factory_stop`, `idle`, `pause`, `hard_stop`, `job_start`, `phase`, `agent_init`, `tool`, `say`, `rate_limit`, `api_retry`, `agent_result` (with `role`: builder, proposer, examiner), `gate`, `calibration` (with `score`, `killed`, `total`), `job_end`, `merge`, `proposal`, `exam`, `item_added`, `item_parked`, `proposal_streak`, `proposals_reset`, `engine` (with `op`, `source`: engine or fallback, `version`, `error`), `engine_rollback`, `engine_unpinned`, `project_added`, `self_share` (with `share`, `cap`, `held`), `sync` (with `repo`, `state`: pulled, pushed, diverged, error, kernel_changed), `prepare`. `agent_result` also has role `survey` (the first look at a new project). `data` is a JSON string.
 
 Job statuses: `running`, `merged`, `failed` (counts as an attempt), `limited` (usage limit, doesn't count), `errored` (API or factory error, doesn't count), `aborted` (includes parked work).
 

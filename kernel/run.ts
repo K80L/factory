@@ -9,6 +9,7 @@
 //   node kernel/run.ts --until-idle       exit when nothing is left to do
 //   node kernel/run.ts --reset-proposals  resume proposing after a halt
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { config } from './config.ts';
 import { FactoryDb } from './db.ts';
@@ -19,6 +20,7 @@ import { calibrate, type Calibration } from './calibrate.ts';
 import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, tag, type Ctx, type SessionVerdict } from './selfbacklog.ts';
 import { builderPrompt, projectBuilderPrompt, type ProjectBrief } from './prompts.ts';
 import { selfShare } from './scorecard.ts';
+import { commitPrivate, currentBranch, syncBranch, type SyncResult } from './sync.ts';
 import { allProjects, branchPrefix, itemKey, projectBrief, splitKey, stateKey, type Project } from './project.ts';
 import { enginePrompt, markEngineGood, maybeRollback } from './engine.ts';
 import { commitAll, createWorktree, fastForwardMain, git, headSha, rebaseOnto, removeWorktree } from './git.ts';
@@ -423,6 +425,45 @@ class Factory {
     return projects.some((p) => shouldPropose(this.db, p).ok);
   }
 
+  /**
+   * Pull and push every repo that has an origin: the private repo (after
+   * committing hidden checks and project files), the factory, and projects with
+   * "push": true. Diverged history pauses the factory (or just that project).
+   */
+  async sync(projects: Project[]): Promise<void> {
+    if (!config.sync) return;
+    const db = this.db;
+    const report = (repo: string, r: SyncResult) => {
+      if (r.state === 'none' || r.state === 'same') return;
+      db.event('sync', { repo, state: r.state, detail: r.detail });
+      log(`sync ${repo}: ${r.detail}`);
+    };
+    try {
+      const pb = await currentBranch(config.privateDir);
+      if (pb) {
+        await commitPrivate(config.privateDir, `Factory state from ${os.hostname().split('.')[0]}`);
+        const r = await syncBranch(config.privateDir, pb, { push: true });
+        report('private', r);
+        if (r.state === 'diverged') return this.pause(Date.now() + 30 * 60_000, `private repo: ${r.detail}`);
+      }
+      const before = await git(['rev-parse', 'main:kernel'], config.root, true);
+      const r = await syncBranch(config.root, 'main', { push: true });
+      report('factory', r);
+      if (r.state === 'diverged') return this.pause(Date.now() + 30 * 60_000, `factory repo: ${r.detail}`);
+      if (r.state === 'pulled' && (await git(['rev-parse', 'main:kernel'], config.root, true)) !== before) {
+        db.event('sync', { repo: 'factory', state: 'kernel_changed', detail: 'kernel/ changed upstream; restart the factory to run the new kernel' });
+        log('kernel/ changed upstream; restart the factory to run the new kernel');
+      }
+      for (const p of projects.filter((x) => !x.self && x.push && !x.paused)) {
+        const pr = await syncBranch(p.root, p.main, { push: true });
+        report(p.name, pr);
+        if (pr.state === 'diverged') db.setState(stateKey(p, 'blocked_until'), Date.now() + 30 * 60_000);
+      }
+    } catch (e) {
+      log(`sync error: ${(e as Error).message}`);
+    }
+  }
+
   /** Projects starting after the one named in state `key`. */
   rotate(projects: Project[], key: string): Project[] {
     const last = this.db.getState(key);
@@ -472,6 +513,8 @@ class Factory {
           continue;
         }
         const all = this.projects();
+        await this.sync(all);
+        if (Number(db.getState('paused_until') ?? 0) > Date.now()) continue;
         // The 20% rule: while another project is active, the factory's own
         // work waits once its share of the week's usage reaches the cap. It
         // still runs when no other project has anything it can do.
@@ -573,6 +616,7 @@ class Factory {
         }
       }
     } finally {
+      await this.sync(this.projects()); // push the last merge
       clearInterval(heartbeat);
       this.setPhase('stopped');
       db.setState('heartbeat', null);

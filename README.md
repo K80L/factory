@@ -32,7 +32,7 @@ A hard stop (billing guard, repeated errors, `npm run stop`) leaves `.factory/ST
 2. Write the hidden checks in `holdout/NNN-name.test.ts`. They get `FACTORY_SUBJECT` (the builder's worktree) and `FACTORY_KERNEL` (this repo's `kernel/`) as environment variables. An item without hidden checks is never picked up.
 3. Check that the hidden checks can pass: run them against a quick implementation of your own before adding the item.
 
-`holdout/` is git-ignored on purpose, so builders can't read it from history. Back it up yourself.
+Hidden checks live in `private/holdout/` (or `holdout/` without a private repo). They're never in this repo's history, so builders can't read them there. See "Several machines" for how they travel.
 
 ## Self-written backlog
 
@@ -84,6 +84,23 @@ It also shows merged items per 10% of weekly usage. The factory's own proposer s
 
 **The self-work cap:** while another project is active, the factory's own jobs and proposals wait once its share of the last 7 days of usage reaches 20% (`FACTORY_SELF_SHARE`). Usage share is measured by each session's API-equivalent size. The factory still works on itself when no other project has anything to do.
 
+## Several machines
+
+The code is in this repo. Hidden checks and project registrations (charters, backlogs) are in a second, private repo, cloned into `private/`. This repo ignores `private/`, and builders can't read it. On a new Mac:
+
+```bash
+git clone https://github.com/K80L/factory.git && cd factory
+git clone https://github.com/K80L/factory-private.git private
+npm run doctor      # Node 24, macOS sandbox, Claude subscription login, private repo, project paths
+npm run factory
+```
+
+- **Sync is built in.** Before each round, the factory pulls the factory repo, `private/`, and every project with `"push": true` in its `project.json` (fast-forward only). After a merge or new hidden checks, it pushes. Your own edits under `private/` (a charter, say) are committed and pushed for you too. If a branch and its origin have both moved, the factory pauses and says so instead of merging. If `kernel/` changed upstream, restart it to run the new kernel. Turn sync off with `FACTORY_SYNC=0`.
+- **Run one factory at a time.** Work on the code and pull from any machine, but run the loop on one. Two at once would compete for the same backlog numbers. The divergence check catches that, but it's not a lock.
+- **Project paths** are stored as `~/projects/...`. If a checkout lives elsewhere on a machine, map it in `~/.factory/roots.json`: `{"cookbook": "/path/to/cookbook"}`.
+- **Each machine is billed to whoever is logged in to Claude Code there.** The billing guard and the 80% headroom apply per account. Job history (`.factory/factory.db`) stays on each machine, so the scorecard and the 20% cap count local work only.
+- **Pushing a project pushes its main branch.** If the project deploys from main, every merge goes live.
+
 ## How it improves itself
 
 `src/engine/` is owned by the factory and writes every prompt the kernel sends to an agent. The factory changes it like any other code, and the change takes effect from the next session. The kernel keeps the safety:
@@ -126,7 +143,9 @@ It also shows merged items per 10% of weekly usage. The factory's own proposer s
 | `FACTORY_MAX_ATTEMPTS` | `3` | failed attempts before an item is `stuck` |
 | `FACTORY_SESSION_TIMEOUT_MIN` | `45` | kill a builder session after this long |
 | `FACTORY_WORK_DIR` | `~/.factory/work/<repo>` | where job worktrees go (other projects use its sibling `<name>/`) |
-| `FACTORY_PROJECTS_DIR` | `~/.factory/projects` | registered projects |
+| `FACTORY_PRIVATE_DIR` | `private/` | the private repo (hidden checks, projects) |
+| `FACTORY_PROJECTS_DIR` | `private/projects` (or `~/.factory/projects` without `private/`) | registered projects |
+| `FACTORY_SYNC` | `1` | `0`: no pulling or pushing |
 | `FACTORY_CACHE_DIR` | `~/.factory/cache` | package caches for other projects' builds |
 | `FACTORY_SETUP_TIMEOUT_MIN` | `10` | limit for a project's setup (dependency install) |
 | `FACTORY_SELF_BACKLOG` | `1` | `0` turns off proposing |

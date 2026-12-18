@@ -1,10 +1,15 @@
 // Factory configuration. Everything under kernel/ is protected: builder agents
 // cannot change it (the protected-paths gate rejects any job that tries).
+import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
 const root = path.resolve(import.meta.dirname, '..');
 const env = process.env;
+// Private state that travels between machines through its own (private) git
+// repo, cloned here: hidden checks and project registrations. See README.
+const privateDir = env.FACTORY_PRIVATE_DIR || path.join(root, 'private');
+const hasPrivate = fs.existsSync(privateDir);
 
 function num(name: string, fallback: number): number {
   const v = env[name];
@@ -15,7 +20,9 @@ export const config = {
   root,
   kernelDir: path.join(root, 'kernel'),
   backlogDir: path.join(root, 'backlog'),
-  holdoutDir: path.join(root, 'holdout'),
+  privateDir,
+  // Hidden checks: private/holdout when the private repo is there, else holdout/.
+  holdoutDir: hasPrivate ? path.join(privateDir, 'holdout') : path.join(root, 'holdout'),
   stateDir: path.join(root, '.factory'),
   dbPath: path.join(root, '.factory', 'factory.db'),
   stopFile: path.join(root, '.factory', 'STOP'),
@@ -23,14 +30,19 @@ export const config = {
   // Builder worktrees live outside the repo so agents can't edit the main checkout.
   workDir: env.FACTORY_WORK_DIR || path.join(os.homedir(), '.factory', 'work', path.basename(root)),
   // Other projects the factory works on (see kernel/project.ts).
-  projectsDir: env.FACTORY_PROJECTS_DIR || path.join(os.homedir(), '.factory', 'projects'),
+  projectsDir: env.FACTORY_PROJECTS_DIR || (hasPrivate ? path.join(privateDir, 'projects') : path.join(os.homedir(), '.factory', 'projects')),
+  // Per-machine overrides of project paths: { "<name>": "/path/to/checkout" }.
+  rootsFile: env.FACTORY_ROOTS_FILE || path.join(os.homedir(), '.factory', 'roots.json'),
+  // Pull before each round and push after merges and new hidden checks, for
+  // repos that have an "origin" remote. FACTORY_SYNC=0 turns it off.
+  sync: env.FACTORY_SYNC !== '0',
   // Package caches for other projects' builds (one subdirectory each).
   cacheDir: env.FACTORY_CACHE_DIR || path.join(os.homedir(), '.factory', 'cache'),
   // Timeout for a project's dependency install (setup command) in the gates.
   setupTimeoutMs: num('FACTORY_SETUP_TIMEOUT_MIN', 10) * 60_000,
 
   // Paths a builder may never change. A job touching any of them fails.
-  protectedPaths: ['kernel/', 'backlog/', 'holdout/', '.claude/', 'CLAUDE.md', 'package.json', '.gitignore'],
+  protectedPaths: ['kernel/', 'backlog/', 'holdout/', 'private/', '.claude/', 'CLAUDE.md', 'package.json', '.gitignore'],
   // Paths a builder may change. Anything else fails too.
   writablePaths: ['src/', 'test/', 'docs/'],
 

@@ -10,6 +10,7 @@
     "line": "node --no-warnings kernel/watch.ts",
     "project": "node --no-warnings kernel/project-cli.ts",
     "scorecard": "node --no-warnings kernel/scorecard.ts",
+    "doctor": "node --no-warnings kernel/doctor.ts",
     "stop": "mkdir -p .factory && echo \"$(date -u +%FT%TZ) stopped by hand\" > .factory/STOP",
     "test": "node --no-warnings --test 'test/**/*.test.ts' 'src/**/*.test.ts'",
     "test:kernel": "node --no-warnings --test 'kernel/test/*.test.ts'"

@@ -587,3 +587,79 @@ test('projects: an examiner that runs out of time gets another round, not a fact
   assert.match(retry, /ran out of time/);
   assert.match(retry, /dependencies installed/);
 });
+
+// ── Several machines: sync through origin ───────────────────────────────────
+
+const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+
+/** A bare "GitHub" for the sandbox repo, with main pushed. */
+function withOrigin(s: Sandbox, repo = s.root, name = 'origin.git'): string {
+  const bare = path.join(s.base, name);
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare]);
+  git(repo, 'remote', 'add', 'origin', bare);
+  git(repo, 'push', '-q', 'origin', 'main');
+  return bare;
+}
+
+test('sync: merges are pushed to origin; the private repo commits and pushes its changes', () => {
+  const s = sandbox('good');
+  const bare = withOrigin(s);
+  const priv = path.join(s.base, 'private');
+  fs.mkdirSync(priv);
+  execFileSync('git', ['init', '-q', '-b', 'main', priv]);
+  fs.cpSync(path.join(s.root, 'holdout'), path.join(priv, 'holdout'), { recursive: true });
+  git(priv, 'add', '-A');
+  git(priv, 'commit', '-q', '-m', 'init');
+  const privBare = withOrigin(s, priv, 'private.git');
+  fs.writeFileSync(path.join(priv, 'note.md'), 'edited by hand\n');
+  const r = s.run(['--until-idle'], { FACTORY_PRIVATE_DIR: priv, FACTORY_PROJECTS_DIR: path.join(priv, 'projects') });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(s.db().jobs()[0]?.status, 'merged', r.out);
+  assert.equal(git(bare, 'rev-parse', 'main'), git(s.root, 'rev-parse', 'main'), 'origin has the merge');
+  assert.ok(git(privBare, 'ls-tree', '--name-only', 'main').split('\n').includes('note.md'), 'private change pushed');
+});
+
+test('sync: work pushed from another machine is pulled before the next round', () => {
+  const s = sandbox('good', { noItems: true });
+  const bare = withOrigin(s);
+  const other = path.join(s.base, 'laptop2');
+  execFileSync('git', ['clone', '-q', bare, other]);
+  fs.writeFileSync(path.join(other, 'from-laptop2.md'), 'hi\n');
+  git(other, 'add', '-A');
+  git(other, 'commit', '-q', '-m', 'from laptop 2');
+  git(other, 'push', '-q', 'origin', 'main');
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(onMain(s.root, 'from-laptop2.md'), 'pulled');
+  assert.ok(fs.existsSync(path.join(s.root, 'from-laptop2.md')), 'checkout updated');
+});
+
+test('sync: diverged history pauses the factory instead of guessing', () => {
+  const s = sandbox('good');
+  const bare = withOrigin(s);
+  const other = path.join(s.base, 'laptop2');
+  execFileSync('git', ['clone', '-q', bare, other]);
+  fs.writeFileSync(path.join(other, 'a.md'), 'a\n');
+  git(other, 'add', '-A');
+  git(other, 'commit', '-q', '-m', 'laptop 2');
+  git(other, 'push', '-q', 'origin', 'main');
+  fs.writeFileSync(path.join(s.root, 'b.md'), 'b\n');
+  git(s.root, 'add', '-A');
+  git(s.root, 'commit', '-q', '-m', 'laptop 1');
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(s.db().jobs().length, 0, 'no work on diverged history');
+  assert.match(s.db().getState('paused_reason') ?? '', /factory repo: .*both moved/);
+});
+
+test('projects: a project path can be ~/... and overridden per machine', () => {
+  const s = sandbox('good', { noItems: true });
+  const side = sideProject(s, { items: true });
+  const f = path.join(side.dir, 'project.json');
+  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), root: '~/nowhere/side' }));
+  const roots = path.join(s.base, 'roots.json');
+  fs.writeFileSync(roots, JSON.stringify({ side: side.root }));
+  const r = s.run(['--until-idle'], { FACTORY_ROOTS_FILE: roots });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(s.db().jobs()[0]?.status, 'merged', r.out);
+});

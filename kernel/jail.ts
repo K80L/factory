@@ -39,7 +39,7 @@ function profile(hidden: string[]): string {
 /** Directories no jailed process may read: every project's hidden checks and state. */
 function hiddenDirs(): string[] {
   const out: string[] = [];
-  for (const d of [config.holdoutDir, config.projectsDir]) {
+  for (const d of [config.holdoutDir, config.projectsDir, config.privateDir]) {
     try {
       out.push(fs.realpathSync(d));
     } catch {

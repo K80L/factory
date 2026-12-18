@@ -1,7 +1,7 @@
 // Register and manage the projects the factory works on (see project.ts).
 //
 //   npm run project -- add <path> [--name N] [--goal "what you want"] [--branch B]
-//                                 [--setup CMD] [--test CMD] [--extra-hosts h1,h2] [--no-network] [--no-survey]
+//                                 [--setup CMD] [--test CMD] [--extra-hosts h1,h2] [--no-network] [--no-push] [--no-survey]
 //   npm run project -- list
 //   npm run project -- pause <name>     stop starting work on it (current job finishes)
 //   npm run project -- resume <name>
@@ -22,7 +22,7 @@ import { runProjectCommand } from './gates.ts';
 import { createDetachedWorktree, git, removeDetachedWorktree } from './git.ts';
 import { surveyPrompt, SURVEY_SCHEMA } from './prompts.ts';
 import {
-  DEFAULT_PROTECTED, fromFile, itemKey, NAME_RE, projectDir, readProjectFile, registeredProjects, writeProjectFile,
+  DEFAULT_PROTECTED, fromFile, itemKey, NAME_RE, portableRoot, projectDir, readProjectFile, registeredProjects, writeProjectFile,
   type ProjectFile,
 } from './project.ts';
 
@@ -45,7 +45,7 @@ function parse(argv: string[]): { pos: string[]; opts: Record<string, string | t
     if (valued.has(k)) {
       if (i + 1 >= argv.length) fail(`--${k} needs a value`);
       opts[k] = argv[++i];
-    } else if (['no-network', 'no-survey'].includes(k)) opts[k] = true;
+    } else if (['no-network', 'no-survey', 'no-push'].includes(k)) opts[k] = true;
     else fail(`unknown option ${a}`);
   }
   return { pos, opts };
@@ -147,7 +147,7 @@ async function add(pos: string[], opts: Record<string, string | true>): Promise<
   if (!NAME_RE.test(name)) fail(`bad project name "${name}"; use --name with lowercase letters, digits and dashes`);
   if (name === 'factory') fail('"factory" is reserved; pass --name');
   if (fs.existsSync(path.join(projectDir(name), 'project.json'))) fail(`a project named ${name} is already registered (${readProjectFile(name).root})`);
-  const clash = registeredProjects().find((p) => fs.realpathSync(p.root) === root);
+  const clash = registeredProjects().find((p) => fs.existsSync(p.root) && fs.realpathSync(p.root) === root);
   if (clash) fail(`${root} is already registered as ${clash.name}`);
   const main = await mainBranch(root, opts.branch as string | undefined);
 
@@ -157,9 +157,11 @@ async function add(pos: string[], opts: Record<string, string | true>): Promise<
     if (pausedUntil > Date.now() && !opts['no-survey']) {
       fail(`the factory is paused until ${new Date(pausedUntil).toLocaleString()} (${db.getState('paused_reason')}), so no session can start. Try again then, or pass --no-survey with --setup and --test.`);
     }
+    const hasOrigin = (await git(['remote', 'get-url', 'origin'], root, true)) !== '';
     const f: ProjectFile = {
       name,
-      root,
+      root: portableRoot(root),
+      push: hasOrigin && !opts['no-push'],
       main,
       setup: (opts.setup as string) || null,
       test: (opts.test as string) || null,
@@ -204,6 +206,7 @@ added project ${name}
   stack     ${f.stack || '(unknown)'}
   setup     ${f.setup ?? '(none)'}${v.setup !== 'none' ? `  [${v.setup}]` : ''}
   tests     ${f.test ?? '(none)'}${v.test === 'ok' ? '  [ok]' : ''}
+  push      ${f.push ? `yes: ${main} is pushed to origin after each merge` : 'no'}
   network   ${f.network ? `package registries only${f.extra_hosts?.length ? `, plus ${f.extra_hosts.join(', ')}` : ''}` : 'none'}
   protected ${[...DEFAULT_PROTECTED, ...f.protected].join(', ')}${f.append_only?.length ? `\n  add-only  ${f.append_only.join(', ')} (new files only)` : ''}
   charter   ${path.join(dir, 'charter.md')}

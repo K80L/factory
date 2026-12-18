@@ -14,6 +14,7 @@
 // use item ids of the form "<name>:<id>" (see itemKey), so they never collide
 // with the factory's own items.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { config } from './config.ts';
 import type { BacklogItem } from './backlog.ts';
@@ -38,6 +39,7 @@ export interface Project {
   about: string;
   stack: string;
   paused: boolean;
+  push: boolean;
 }
 
 /** What project.json holds. Everything else is derived. */
@@ -56,6 +58,8 @@ export interface ProjectFile {
   about: string;
   stack: string;
   paused?: boolean;
+  /** Push the main branch to origin after each merge (pull before each round). */
+  push?: boolean;
   added_at?: string;
 }
 
@@ -93,6 +97,7 @@ export function selfProject(): Project {
     about: 'The software factory itself: an orchestrator (kernel/, human-owned) and everything it builds (src/, test/, docs/).',
     stack: 'Node 24, TypeScript by type stripping, no dependencies',
     paused: false,
+    push: true,
   };
 }
 
@@ -100,12 +105,30 @@ export function projectDir(name: string): string {
   return path.join(config.projectsDir, name);
 }
 
+/**
+ * Where a project's checkout is on this machine: ~/.factory/roots.json wins,
+ * then project.json's root ("~/..." means the home directory).
+ */
+export function resolveRoot(name: string, root: string): string {
+  try {
+    const o = JSON.parse(fs.readFileSync(config.rootsFile, 'utf8'));
+    if (typeof o?.[name] === 'string') root = o[name];
+  } catch {}
+  return root === '~' || root.startsWith('~/') ? path.join(os.homedir(), root.slice(1)) : root;
+}
+
+/** The form of a path to store in project.json: under the home directory, "~/...". */
+export function portableRoot(root: string): string {
+  const home = os.homedir();
+  return root.startsWith(home + path.sep) ? `~${root.slice(home.length)}` : root;
+}
+
 export function fromFile(f: ProjectFile): Project {
   const dir = projectDir(f.name);
   return {
     name: f.name,
     self: false,
-    root: f.root,
+    root: resolveRoot(f.name, f.root),
     main: f.main || 'main',
     backlogDir: path.join(dir, 'backlog'),
     holdoutDir: path.join(dir, 'holdout'),
@@ -122,6 +145,7 @@ export function fromFile(f: ProjectFile): Project {
     about: f.about ?? '',
     stack: f.stack ?? '',
     paused: f.paused === true,
+    push: f.push === true,
   };
 }
 

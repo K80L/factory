@@ -90,10 +90,10 @@ export interface RoleOptions {
 
 export function settingsFor(role: RoleOptions = {}): object {
   const p = role.project;
-  const noEdit = [config.root, ...(p && !p.self ? [p.root, config.projectsDir] : []), ...(role.denyEdit ?? [])];
+  const noEdit = [config.root, ...(p && !p.self ? [p.root, config.projectsDir] : []), ...(fs.existsSync(config.privateDir) ? [config.privateDir] : []), ...(role.denyEdit ?? [])];
   const deny = [...noEdit.map((d) => `Edit(/${d}/**)`), 'WebFetch', 'WebSearch'];
   // Hidden checks of every project (and other projects' state) stay out of reach.
-  const hidden = [config.holdoutDir, config.projectsDir].filter((d) => fs.existsSync(d));
+  const hidden = [...new Set([config.holdoutDir, config.projectsDir, config.privateDir])].filter((d) => fs.existsSync(d));
   if (!role.readHoldout) deny.unshift(...hidden.map((d) => `Read(/${d}/**)`));
   const domains = p && !p.self && p.network ? p.allowHosts : [];
   return {
