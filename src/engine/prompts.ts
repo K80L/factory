@@ -1,6 +1,7 @@
 // The factory's prompts. The kernel calls these through src/engine/main.ts
 // (see kernel/engine.ts for the protocol). The factory owns and improves this
 // file; kernel/prompts.ts keeps the original versions as the fallback.
+import { failureDigest } from './failure-digest.ts';
 
 export interface Item {
   id: string;
@@ -26,12 +27,13 @@ node --test test/*.test.ts
 `;
 
 export function builderPrompt(item: Item, previousFailure?: string): string {
+  const digest = failureDigest(previousFailure);
   const retry = previousFailure
     ? `
 # Your previous attempt was rejected
 A fresh attempt starts from main; none of the earlier code survives. This is why it failed:
 
-\`\`\`
+${digest ? `${digest}\n\n` : ''}\`\`\`
 ${previousFailure.slice(0, 4000)}
 \`\`\`
 `

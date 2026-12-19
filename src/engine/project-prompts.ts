@@ -2,6 +2,7 @@
 // `project`). Starts as a copy of the kernel's fallbacks in kernel/prompts.ts;
 // the factory owns this file and may improve it.
 import type { ItemSummary } from './prompts.ts';
+import { failureDigest } from './failure-digest.ts';
 
 export interface ProjectBrief {
   name: string;
@@ -29,12 +30,13 @@ function environment(p: ProjectBrief): string {
 }
 
 export function projectBuilderPrompt(p: ProjectBrief, item: { id: string; title: string; body: string }, previousFailure?: string): string {
+  const digest = failureDigest(previousFailure);
   const retry = previousFailure
     ? `
 # Your previous attempt was rejected
 A fresh attempt starts from the main branch; none of the earlier code survives. This is why it failed:
 
-\`\`\`
+${digest ? `${digest}\n\n` : ''}\`\`\`
 ${previousFailure.slice(0, 4000)}
 \`\`\`
 `
