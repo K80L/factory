@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { config } from './config.ts';
 import { FactoryDb } from './db.ts';
-import { itemStatus, loadBacklog, pickNext, type BacklogItem } from './backlog.ts';
+import { countedFailures, itemStatus, loadBacklog, pickNext, type BacklogItem } from './backlog.ts';
 import { authGuard, runAgent, spendCap, SPEND_CAP_REASON, type AgentResult, type RateLimitInfo } from './agent.ts';
 import { holdoutGate, prepareWorktree, runGates, type GateResult } from './gates.ts';
 import { calibrate, type Calibration } from './calibrate.ts';
@@ -241,7 +241,10 @@ class Factory {
     const key = itemKey(p, item);
     const streakKey = stateKey(p, 'proposal_streak');
     const st = itemStatus(this.db, item, config.maxAttempts, key);
-    if (st === 'done') this.db.setState(streakKey, 0);
+    if (st === 'done') {
+      this.db.setState(streakKey, 0);
+      this.db.setState(stateKey(p, 'proposal_streak_reset'), Date.now());
+    }
     else if ((st === 'stuck' || st === 'parked') && !this.db.getState(`streak_counted:${key}`)) {
       this.db.setState(`streak_counted:${key}`, 1);
       const n = Number(this.db.getState(streakKey) ?? 0) + 1;
@@ -253,9 +256,10 @@ class Factory {
   async runJob(p: Project, item: BacklogItem): Promise<JobOutcome> {
     const db = this.db;
     const key = itemKey(p, item);
-    const prior = db.jobsForItem(key);
-    const attempt = prior.filter((j) => j.status === 'failed').length + 1;
-    const lastFailure = [...prior].reverse().find((j) => j.status === 'failed')?.failure ?? undefined;
+    // The attempt number counts every failure (metrics treat attempt 1 as the first try);
+    // after a retry, the builder isn't told about failures from before it.
+    const attempt = db.jobsForItem(key).filter((j) => j.status === 'failed').length + 1;
+    const lastFailure = countedFailures(db, key).at(-1)?.failure ?? undefined;
     const jobId = db.createJob(key, attempt);
     const prefix = branchPrefix(p);
     const branch = `${prefix}job/${jobId}-${item.slug}`;
@@ -549,6 +553,7 @@ class Factory {
       if (RESET_PROPOSALS) {
         for (const p of this.projects()) {
           db.setState(stateKey(p, 'proposal_streak'), 0);
+          db.setState(stateKey(p, 'proposal_streak_reset'), Date.now());
           db.setState(stateKey(p, 'propose_after'), null);
         }
         db.event('proposals_reset', {});

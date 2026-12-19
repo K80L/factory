@@ -23,6 +23,7 @@ npm run watch                # live status in another terminal
 npm run line                 # just the animated factory line page, http://127.0.0.1:4500 (read-only)
 node kernel/status.ts --job 3   # one job's full history, failure and builder summary
 npm run stop                 # stop after the current step (or Ctrl-C the factory)
+npm run retry -- 011         # give a stuck or parked item fresh attempts
 ```
 
 A hard stop (billing guard, repeated errors, `npm run stop`) leaves `.factory/STOP`. The factory won't start again until you delete it.
@@ -63,7 +64,21 @@ Guards on the loop itself:
 - If the proposer finds nothing worth doing, it waits 6 hours.
 - Turn it off with `FACTORY_SELF_BACKLOG=0`.
 
-To retry a parked item, delete its `parked:<id>` key: `sqlite3 .factory/factory.db "delete from state where key='parked:003'"`.
+### Unsticking an item
+
+An item is **stuck** after 3 failed builds (`FACTORY_MAX_ATTEMPTS`), and **parked** when its checks stay weak.
+Retrying it unchanged usually pays for the same failure again, so first find out why: `npm run status`, then `npm run status -- --job N` for one job's history.
+Fix the cause: the item's text in `backlog/`, its hidden checks, or the kernel.
+Then give it fresh attempts:
+
+```
+npm run retry -- 011            # one of the factory's own items
+npm run retry -- cookbook:001   # another project's item
+```
+
+Its old failures stay in the database but stop counting, and a parked item is unparked.
+If it counted toward the current proposal halt, that count is taken back.
+A running factory picks it up on its next round.
 
 ## Work on your other projects
 

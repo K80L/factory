@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { config } from './config.ts';
 import { FactoryDb, type EventRow, type JobRow } from './db.ts';
-import { itemStatus, loadBacklog } from './backlog.ts';
+import { countedFailures, itemStatus, loadBacklog } from './backlog.ts';
 import { shouldPropose } from './selfbacklog.ts';
 import { itemKey, registeredProjects } from './project.ts';
 import { selfShare } from './scorecard.ts';
@@ -142,7 +142,7 @@ function render(): string {
       const st = itemStatus(db, it, config.maxAttempts);
       counts[st] = (counts[st] ?? 0) + 1;
       const mark = { done: c.ok('✓'), running: c.warn('●'), pending: '○', stuck: c.bad('✗'), blocked: c.dim('–'), parked: c.warn('◌') }[st];
-      const tries = db.jobsForItem(it.id).filter((j) => j.status === 'failed').length;
+      const tries = countedFailures(db, it.id).length;
       const score = db.recentEvents(1, undefined, 'calibration', it.id)[0];
       const pct = score ? ` · checks ${Math.round(JSON.parse(score.data).score * 100)}%` : '';
       out.push(`  ${mark} ${it.id}  ${it.title}  ${c.dim(st + (it.source === 'factory' ? ' · by factory' : '') + (tries ? ` · ${tries} failed` : '') + pct + (st === 'blocked' ? ' · no hidden checks in holdout/' : ''))}`);
@@ -167,7 +167,7 @@ function render(): string {
         const st = itemStatus(db, it, config.maxAttempts, key);
         pc[st] = (pc[st] ?? 0) + 1;
         const mark = { done: c.ok('✓'), running: c.warn('●'), pending: '○', stuck: c.bad('✗'), blocked: c.dim('–'), parked: c.warn('◌') }[st];
-        const tries = db.jobsForItem(key).filter((j) => j.status === 'failed').length;
+        const tries = countedFailures(db, key).length;
         lines.push(`  ${mark} ${it.id}  ${it.title}  ${c.dim(st + (tries ? ` · ${tries} failed` : ''))}`);
       }
       const pcan = shouldPropose(db, p);

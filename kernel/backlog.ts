@@ -11,7 +11,7 @@
 // otherwise it is "blocked" and never picked up.
 import fs from 'node:fs';
 import path from 'node:path';
-import type { FactoryDb } from './db.ts';
+import type { FactoryDb, JobRow } from './db.ts';
 
 export interface BacklogItem {
   id: string;
@@ -64,6 +64,12 @@ export function loadBacklog(backlogDir: string, holdoutDir: string): BacklogItem
   return items.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
 }
 
+/** Failed jobs that count as attempts: those after the item's last retry (state `retry_after:<key>`, see retry.ts). */
+export function countedFailures(db: FactoryDb, key: string): JobRow[] {
+  const after = Number(db.getState(`retry_after:${key}`) ?? 0);
+  return db.jobsForItem(key).filter((j) => j.status === 'failed' && j.id > after);
+}
+
 /** `key` is the id the item's jobs are recorded under (see itemKey in project.ts). */
 export function itemStatus(db: FactoryDb, item: BacklogItem, maxAttempts: number, key = item.id): ItemStatus {
   const jobs = db.jobsForItem(key);
@@ -71,7 +77,7 @@ export function itemStatus(db: FactoryDb, item: BacklogItem, maxAttempts: number
   if (db.getState(`merged:${key}`) || jobs.some((j) => j.status === 'merged')) return 'done';
   if (jobs.some((j) => j.status === 'running')) return 'running';
   if (db.getState(`parked:${key}`)) return 'parked';
-  if (jobs.filter((j) => j.status === 'failed').length >= maxAttempts) return 'stuck';
+  if (countedFailures(db, key).length >= maxAttempts) return 'stuck';
   if (!item.holdout.length) return 'blocked';
   return 'pending';
 }

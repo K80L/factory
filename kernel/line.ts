@@ -215,7 +215,7 @@ export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: num
       title: it.title,
       source: it.source,
       status: st,
-      attempts: its.filter((j) => j.status === 'failed').length,
+      attempts: its.filter((j) => j.status === 'failed' && j.id > Number(state(`retry_after:${it.id}`) ?? 0)).length,
       checks: cal ? cal.d.score : null,
       endedAt: st === 'stuck' ? endStation(last?.failure ?? null) : st === 'parked' ? 'calibrate' : null,
       note: st === 'parked' ? parked : st === 'stuck' ? (last?.failure ?? '').split('\n')[0] : st === 'blocked' ? 'no hidden checks in holdout/' : null,

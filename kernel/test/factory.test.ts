@@ -169,6 +169,72 @@ test('three failures leave the item stuck', () => {
   assert.deepEqual(jobs.map((j) => j.status), ['failed', 'failed', 'failed']);
 });
 
+const retryCli = (s: Sandbox, ...args: string[]) => {
+  const r = spawnSync(process.execPath, ['--no-warnings', path.join(s.root, 'kernel/retry.ts'), ...args], {
+    encoding: 'utf8',
+    env: { ...cleanEnv(), FACTORY_PROJECTS_DIR: path.join(s.base, 'projects') },
+  });
+  return { code: r.status, out: r.stdout + r.stderr };
+};
+
+test('retry: a stuck item gets fresh attempts; its old failures stay but stop counting', () => {
+  const s = sandbox('badwork,badwork,badwork,good');
+  s.run(['--until-idle']);
+  const st = spawnSync(process.execPath, ['--no-warnings', path.join(s.root, 'kernel/status.ts')], { encoding: 'utf8', env: cleanEnv() }).stdout;
+  assert.match(st, /900 .*stuck · 3 failed/);
+  const r = retryCli(s, 'factory:900');
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /item 900 .* was stuck; it gets 3 fresh attempts/);
+  const again = s.run(['--until-idle']);
+  assert.equal(again.code, 0, again.out);
+  const db = s.db();
+  assert.deepEqual(db.jobs().map((j) => [j.status, j.attempt]), [['failed', 1], ['failed', 2], ['failed', 3], ['merged', 4]]);
+  // Attempt numbers keep counting, so metrics don't see a second first try.
+  assert.ok(!fs.readFileSync(path.join(s.state, 'prompt-4.txt'), 'utf8').includes('previous attempt was rejected'), 'a fresh attempt gets no old failure');
+  const ev = db.recentEvents(1, undefined, 'item_retried')[0];
+  assert.deepEqual(JSON.parse(ev.data), { item: '900', was: 'stuck', after: 3 });
+  assert.ok(onMain(s.root, 'src/hello.ts'));
+  // Done items, unknown items and bad arguments are refused.
+  for (const [args, msg] of [[['900'], /900 is done/], [['901'], /no item 901/], [[], /usage/], [['900', 'x'], /usage/], [['nope:001'], /no registered project "nope"/]] as [string[], RegExp][]) {
+    const bad = retryCli(s, ...args);
+    assert.equal(bad.code, 1, `${args}: ${bad.out}`);
+    assert.match(bad.out, msg);
+  }
+});
+
+test('retry: a parked item is unparked and taken back out of the proposal halt', () => {
+  const s = sandbox('greet', { noItems: true });
+  s.run(['--until-idle'], { ...SELF, FACTORY_MAX_PROPOSALS_PER_DAY: '5', FACTORY_PROPOSAL_HALT_STREAK: '1', FAKE_PROPOSE: 'good', FAKE_EXAM: 'weak' });
+  assert.equal(s.db().getState('proposal_streak'), '1');
+  const r = retryCli(s, '001');
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /was parked/);
+  const db = s.db();
+  assert.equal(db.getState('parked:001'), undefined);
+  assert.equal(db.getState('proposal_streak'), '0');
+  assert.equal(db.getState('streak_counted:001'), undefined);
+  db.close();
+  const twice = retryCli(s, '001');
+  assert.equal(twice.code, 1);
+  assert.match(twice.out, /001 is pending/);
+});
+
+test('retry: a count already wiped by --reset-proposals is not taken back again', () => {
+  const s = sandbox('greet', { noItems: true });
+  s.run(['--until-idle'], { ...SELF, FACTORY_MAX_PROPOSALS_PER_DAY: '5', FACTORY_PROPOSAL_HALT_STREAK: '1', FAKE_PROPOSE: 'good', FAKE_EXAM: 'weak' });
+  s.run(['--once', '--reset-proposals'], { ...SELF, FAKE_PROPOSE: 'skip' });
+  // Two later factory items end stuck after the reset.
+  const w = new FactoryDb(path.join(s.root, '.factory/factory.db'));
+  w.setState('proposal_streak', 2);
+  w.close();
+  const r = retryCli(s, '001');
+  assert.equal(r.code, 0, r.out);
+  const db = s.db();
+  assert.equal(db.getState('proposal_streak'), '2', 'the later counts stay');
+  assert.equal(db.getState('streak_counted:001'), undefined, 'it can be counted again if it fails again');
+  db.close();
+});
+
 test('gates run builder code in a jail: no writes outside the worktree', () => {
   const s = sandbox('escape');
   s.run(['--once']);
