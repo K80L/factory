@@ -61,7 +61,17 @@ ${process.env.FACTORY_ROOT ? `- Run \`node ${process.env.FACTORY_ROOT}/src/repo-
 - Before you finish, run ${p.test ? `\`${p.test}\`` : "the project's tests"} and leave them passing.
 - Don't run git commit; the factory commits your work. Don't commit or vendor dependency folders.
 - End with a short summary: what you built, how you checked it, and anything left undone. Don't say something works unless you ran it.
-${retry}`;
+${finishedItemsSection(p)}${retry}`;
+}
+
+function finishedItemsSection(p: ProjectBrief): string {
+  return `
+# Finished items must keep working
+- After your change, the hidden checks of the project's earlier finished items run again. Breaking one fails the job at the regression gate.
+- Keep the observable behavior of existing exports, commands, endpoints, output formats and status codes unless this item's contract explicitly changes them.
+- Before you finish, run the whole existing test suite, not only your new tests, and leave it passing: ${p.test ? `\`${p.test}\`` : "run the project's own test command"}
+- If an existing test fails because of your change, fix your code. Edit the existing test only if this item's contract requires the old behavior to change.
+`;
 }
 
 export function projectProposerPrompt(p: ProjectBrief, charter: string, items: ItemSummary[], snapshotDb: string): string {
