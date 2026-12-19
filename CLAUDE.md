@@ -11,6 +11,7 @@ A software factory that builds and improves itself. An orchestrator (`kernel/`) 
 | `private/` | humans and kernel | a separate private git repo: `holdout/` (hidden checks per item) and `projects/` (other projects). Not in this repo; builders can't read it. **Protected.** |
 | `holdout/` | humans only | where hidden checks live when there's no `private/`. Not in git. **Protected.** |
 | `CLAUDE.md`, `package.json`, `.gitignore`, `.claude/` | humans only | **Protected.** |
+| `decisions/` | humans only | decision log: problems we hit building the factory, and what we decided. **Protected.** |
 | `src/` | factory | everything the factory builds |
 | `test/` | factory | tests for `src/` |
 | `docs/` | factory | notes and docs |
