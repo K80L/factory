@@ -7,6 +7,7 @@ import { config } from './config.ts';
 import { FactoryDb } from './db.ts';
 import { loadBacklog } from './backlog.ts';
 import { buildLine } from './line.ts';
+import { buildItem } from './item.ts';
 
 const PAGE = path.join(config.kernelDir, 'watch.html');
 
@@ -25,9 +26,20 @@ export function snapshot(dbPath = config.dbPath): string {
   }
 }
 
+export function itemSnapshot(id: string, dbPath = config.dbPath): { status: number; body: string } {
+  if (!fs.existsSync(dbPath)) return { status: 404, body: JSON.stringify({ error: 'no factory database yet' }) };
+  const db = new FactoryDb(dbPath, { readOnly: true });
+  try {
+    const detail = buildItem(db, loadBacklog(config.backlogDir, config.holdoutDir), id);
+    return detail ? { status: 200, body: JSON.stringify(detail) } : { status: 404, body: JSON.stringify({ error: `no backlog item ${id}` }) };
+  } finally {
+    db.close();
+  }
+}
+
 export function createWatch(dbPath = config.dbPath): http.Server {
   return http.createServer((req, res) => {
-    const url = (req.url ?? '/').split('?')[0];
+    const [url, query = ''] = (req.url ?? '/').split('?');
     const send = (status: number, type: string, body: string) => {
       res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
       res.end(body);
@@ -36,6 +48,10 @@ export function createWatch(dbPath = config.dbPath): http.Server {
     try {
       if (url === '/') return send(200, 'text/html; charset=utf-8', fs.readFileSync(PAGE, 'utf8'));
       if (url === '/api/line') return send(200, 'application/json; charset=utf-8', snapshot(dbPath));
+      if (url === '/api/item') {
+        const r = itemSnapshot(new URLSearchParams(query).get('id') ?? '', dbPath);
+        return send(r.status, 'application/json; charset=utf-8', r.body);
+      }
       send(404, 'text/plain', 'not found\n');
     } catch (e) {
       send(500, 'application/json; charset=utf-8', JSON.stringify({ error: (e as Error).message }));

@@ -28,6 +28,8 @@ npm run retry -- 011         # give a stuck or parked item fresh attempts
 
 A hard stop (billing guard, repeated errors, `npm run stop`) leaves `.factory/STOP`. The factory won't start again until you delete it.
 
+On the factory line page, click any item (a table row, a tag under a station, an entry in Up next or Merged today) to open its story: what it is and why, how it was built and which files the merge changed, and every build attempt with the lines of its failure worth reading first. `http://127.0.0.1:4500/#item=014` opens one item directly.
+
 ### One repo at a time
 
 `npm run factory <git url>` works only on that repository for this run, in place of `~/.factory/machine.json`, and claims only it.
