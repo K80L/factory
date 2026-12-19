@@ -2,6 +2,7 @@
 // stdin: one JSON request; stdout: { "prompt": "..." }. See kernel/engine.ts.
 import { builderPrompt, examinerPrompt, proposerPrompt, strengthenPrompt } from './prompts.ts';
 import { projectBuilderPrompt, projectExaminerPrompt, projectProposerPrompt, projectStrengthenPrompt } from './project-prompts.ts';
+import { plantedBugsBlock, withPlantedBugs } from './planted.ts';
 import { droppedProposals } from './dropped.ts';
 import type { EventRow } from '../../kernel/db.ts';
 import { survivorLessons } from './lessons.ts';
@@ -29,7 +30,7 @@ function answerForProject(req: any): { prompt: string } {
   const p = req.project;
   switch (req.op) {
     case 'builder':
-      return { prompt: projectBuilderPrompt(p, req.item, req.previousFailure) };
+      return { prompt: withPlantedBugs(projectBuilderPrompt(p, req.item, req.previousFailure), plantedBugsBlock()) };
     case 'proposer':
       return { prompt: projectProposerPrompt(p, req.charter, req.items, req.snapshotDb) };
     case 'examiner':
@@ -62,7 +63,7 @@ export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
   if (req?.project) return answerForProject(req);
   switch (req?.op) {
     case 'builder':
-      return { prompt: builderPrompt(req.item, req.previousFailure) };
+      return { prompt: withPlantedBugs(builderPrompt(req.item, req.previousFailure), plantedBugsBlock()) };
     case 'proposer':
       return {
         prompt: withBlock(
