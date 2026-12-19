@@ -12,6 +12,19 @@ export interface Item {
 const WRITABLE = ['src/', 'test/', 'docs/'];
 const PROTECTED = ['kernel/', 'backlog/', 'holdout/', '.claude/', 'CLAUDE.md', 'package.json', '.gitignore'];
 
+const FINISHED_SECTION = `
+# Finished items must keep working
+- After your change, the hidden checks of every finished backlog item run again. Breaking one fails the job at the "regression" gate.
+- Keep the observable behavior of existing exports, CLI flags, output formats and exit codes unless this item's contract explicitly changes them. When a contract says output is "unchanged" or "as today", it means byte for byte.
+- Before you finish, run the whole existing suite and leave it passing, not just your own new tests:
+
+\`\`\`
+node --test test/*.test.ts
+\`\`\`
+
+- If an existing test fails because of your change, fix your code. Edit the existing test only if this item's contract requires the old behavior to change.
+`;
+
 export function builderPrompt(item: Item, previousFailure?: string): string {
   const retry = previousFailure
     ? `
@@ -39,7 +52,7 @@ ${item.body}
 - Before you finish, run \`node --test\` on your test files and leave them passing.
 - Don't run git commit; the factory commits your work.
 - End with a short summary: what you built, how you checked it, and anything left undone. Don't say something works unless you ran it.
-${retry}`;
+${FINISHED_SECTION}${retry}`;
 }
 
 export interface ItemSummary {
