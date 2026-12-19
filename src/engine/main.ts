@@ -3,16 +3,20 @@
 import { builderPrompt, examinerPrompt, proposerPrompt, strengthenPrompt } from './prompts.ts';
 import { projectBuilderPrompt, projectExaminerPrompt, projectProposerPrompt, projectStrengthenPrompt } from './project-prompts.ts';
 import { plantedBugsBlock, withPlantedBugs } from './planted.ts';
+import { engineChangeNotes } from './pinned.ts';
+import type { TestFile } from './pinned.ts';
 import { droppedProposals } from './dropped.ts';
 import type { EventRow } from '../../kernel/db.ts';
 import { survivorLessons } from './lessons.ts';
 import type { CalibrationRow } from '../calibration.ts';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readdir, readFile } from 'node:fs/promises';
 
 export interface AnswerContext {
   events?: EventRow[];
   calibration?: CalibrationRow[];
+  testFiles?: TestFile[];
 }
 
 const HOW_TO_DECIDE = '\n\n# How to decide\n';
@@ -63,7 +67,11 @@ export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
   if (req?.project) return answerForProject(req);
   switch (req?.op) {
     case 'builder':
-      return { prompt: withPlantedBugs(builderPrompt(req.item, req.previousFailure), plantedBugsBlock()) };
+    {
+      const notes = engineChangeNotes(`${req.item?.title ?? ''}\n${req.item?.body ?? ''}`, ctx?.testFiles ?? []);
+      const planted = plantedBugsBlock();
+      return { prompt: withPlantedBugs(builderPrompt(req.item, req.previousFailure), notes ? `${notes}\n\n${planted}` : planted) };
+    }
     case 'proposer':
       return {
         prompt: withBlock(
@@ -102,6 +110,20 @@ export async function loadProposalEvents(env: Record<string, string | undefined>
   }
 }
 
+/** `*.test.ts` files in FACTORY_ROOT/test. Any problem gives none. */
+export async function loadTestFiles(env: Record<string, string | undefined> = process.env): Promise<TestFile[]> {
+  try {
+    const dir = env.FACTORY_ROOT ? path.join(env.FACTORY_ROOT, 'test') : fileURLToPath(new URL('../../test', import.meta.url));
+    const out: TestFile[] = [];
+    for (const name of (await readdir(dir)).sort()) {
+      if (name.endsWith('.test.ts')) out.push({ name, text: await readFile(path.join(dir, name), 'utf8') });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 /** Up to 200 recent calibration events from FACTORY_DB, ascending. Any problem gives none. */
 export async function loadCalibration(env: Record<string, string | undefined> = process.env): Promise<CalibrationRow[]> {
   const dbFile = env.FACTORY_DB;
@@ -130,6 +152,7 @@ if (import.meta.main) {
       const req = JSON.parse(input);
       const ctx: AnswerContext = {};
       if (req?.op === 'proposer' && !req.project) ctx.events = await loadProposalEvents();
+      if (req?.op === 'builder' && !req.project) ctx.testFiles = await loadTestFiles();
       if (req?.op === 'examiner' && !req.project) ctx.calibration = await loadCalibration();
       process.stdout.write(JSON.stringify(answer(req, ctx)));
     } catch (e) {
