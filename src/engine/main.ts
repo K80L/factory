@@ -30,13 +30,18 @@ function withBlock(prompt: string, block: string): string {
 }
 
 /** Requests for another project carry `project` (see kernel/engine.ts). */
-function answerForProject(req: any): { prompt: string } {
+function answerForProject(req: any, ctx?: AnswerContext): { prompt: string } {
   const p = req.project;
   switch (req.op) {
     case 'builder':
-      return { prompt: withPlantedBugs(projectBuilderPrompt(p, req.item, req.previousFailure), plantedBugsBlock()) };
+      return { prompt: withPlantedBugs(projectBuilderPrompt(p, req.item, req.previousFailure ?? undefined), plantedBugsBlock()) };
     case 'proposer':
-      return { prompt: projectProposerPrompt(p, req.charter, req.items, req.snapshotDb) };
+      return {
+        prompt: withBlock(
+          projectProposerPrompt(p, req.charter, req.items, req.snapshotDb),
+          droppedProposals(ctx?.events ?? [], (req.items ?? []).map((i: any) => i.id), p.name),
+        ),
+      };
     case 'examiner':
       return { prompt: projectExaminerPrompt(p, req.itemText, req.outPath) + (req.feedback ? `\n\n# Your previous attempt was rejected\n${req.feedback}` : '') };
     case 'strengthen':
@@ -64,7 +69,7 @@ function withLessons(prompt: string, itemText: string, ctx?: AnswerContext): str
 }
 
 export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
-  if (req?.project) return answerForProject(req);
+  if (req?.project) return answerForProject(req, ctx);
   switch (req?.op) {
     case 'builder':
     {
@@ -151,7 +156,7 @@ if (import.meta.main) {
     try {
       const req = JSON.parse(input);
       const ctx: AnswerContext = {};
-      if (req?.op === 'proposer' && !req.project) ctx.events = await loadProposalEvents();
+      if (req?.op === 'proposer') ctx.events = await loadProposalEvents();
       if (req?.op === 'builder' && !req.project) ctx.testFiles = await loadTestFiles();
       if (req?.op === 'examiner' && !req.project) ctx.calibration = await loadCalibration();
       process.stdout.write(JSON.stringify(answer(req, ctx)));

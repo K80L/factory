@@ -44,13 +44,13 @@ function cleanReason(s: string): string {
 }
 
 /** Walks proposal and item_added events (factory only) into entries, in creation order. */
-export function proposalEntries(events: EventRow[]): Entry[] {
+export function proposalEntries(events: EventRow[], project?: string): Entry[] {
   const sorted = [...events].sort((a, b) => a.id - b.id);
   const entries: Entry[] = [];
   let open: Entry | null = null;
   for (const e of sorted) {
     const data = parseData(e.data);
-    if (typeof data.project === 'string') continue;
+    if (project === undefined ? typeof data.project === 'string' : data.project !== project) continue;
     if (e.kind === 'proposal') {
       const outcome = data.outcome;
       if (outcome === 'proposed') {
@@ -86,9 +86,12 @@ export function proposalEntries(events: EventRow[]): Entry[] {
   return entries.filter((x) => x.label !== 'accepted');
 }
 
-export function droppedProposals(events: EventRow[], backlogIds: string[], limit = 10): string {
+export function droppedProposals(events: EventRow[], backlogIds: string[], projectOrLimit?: string | number, limitOrProject?: number | string): string {
+  // The third argument is the project (string) or, as before, the limit (number).
+  const project = typeof projectOrLimit === 'string' ? projectOrLimit : typeof limitOrProject === 'string' ? limitOrProject : undefined;
+  const limit = typeof projectOrLimit === 'number' ? projectOrLimit : typeof limitOrProject === 'number' ? limitOrProject : 10;
   const inBacklog = new Set(backlogIds);
-  const listed = proposalEntries(events).filter((x) => x.id === null || !inBacklog.has(x.id));
+  const listed = proposalEntries(events, project).filter((x) => x.id === null || !inBacklog.has(x.id));
   if (listed.length === 0) return '';
   const n = Math.max(0, Math.floor(limit));
   const lines = [
