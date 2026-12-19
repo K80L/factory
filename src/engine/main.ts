@@ -4,11 +4,14 @@ import { builderPrompt, examinerPrompt, proposerPrompt, strengthenPrompt } from 
 import { projectBuilderPrompt, projectExaminerPrompt, projectProposerPrompt, projectStrengthenPrompt } from './project-prompts.ts';
 import { droppedProposals } from './dropped.ts';
 import type { EventRow } from '../../kernel/db.ts';
+import { survivorLessons } from './lessons.ts';
+import type { CalibrationRow } from '../calibration.ts';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export interface AnswerContext {
   events?: EventRow[];
+  calibration?: CalibrationRow[];
 }
 
 const HOW_TO_DECIDE = '\n\n# How to decide\n';
@@ -44,6 +47,17 @@ function scorecardBlock(card: unknown): string {
   return `\n\n# The v1 scorecard (npm run scorecard)\nThe factory is judged by how well it builds other projects. Prefer items that move a failing line below, and say in the rationale which one.\n${card}`;
 }
 
+/** Adds the survivor lessons right after the item text, before any feedback. */
+function withLessons(prompt: string, itemText: string, ctx?: AnswerContext): string {
+  const lessons = survivorLessons(ctx?.calibration ?? []);
+  if (!lessons) return prompt;
+  const head = `# Backlog item\n${itemText}`;
+  const at = prompt.indexOf(head);
+  if (at < 0) return `${prompt}\n\n${lessons}`;
+  const end = at + head.length;
+  return `${prompt.slice(0, end)}\n\n${lessons}${prompt.slice(end)}`;
+}
+
 export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
   if (req?.project) return answerForProject(req);
   switch (req?.op) {
@@ -57,7 +71,7 @@ export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
         ) + scorecardBlock(req.scorecard),
       };
     case 'examiner':
-      return { prompt: examinerPrompt(req.itemText, req.outPath) + (req.feedback ? `\n\n# Your previous attempt was rejected\n${req.feedback}` : '') };
+      return { prompt: withLessons(examinerPrompt(req.itemText, req.outPath), req.itemText, ctx) + (req.feedback ? `\n\n# Your previous attempt was rejected\n${req.feedback}` : '') };
     case 'strengthen':
       return { prompt: strengthenPrompt(req.itemText, req.currentChecks, req.survivors, req.subject, req.outPath, req.score) };
     default:
@@ -87,6 +101,25 @@ export async function loadProposalEvents(env: Record<string, string | undefined>
   }
 }
 
+/** Up to 200 recent calibration events from FACTORY_DB, ascending. Any problem gives none. */
+export async function loadCalibration(env: Record<string, string | undefined> = process.env): Promise<CalibrationRow[]> {
+  const dbFile = env.FACTORY_DB;
+  if (!dbFile) return [];
+  try {
+    const root = env.FACTORY_ROOT;
+    const url = root ? pathToFileURL(path.join(root, 'kernel', 'db.ts')).href : new URL('../../kernel/db.ts', import.meta.url).href;
+    const { FactoryDb } = await import(url);
+    const db = new FactoryDb(dbFile, { readOnly: true });
+    try {
+      return db.recentEvents(200, undefined, 'calibration').reverse();
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
 if (import.meta.main) {
   let input = '';
   process.stdin.setEncoding('utf8');
@@ -96,6 +129,7 @@ if (import.meta.main) {
       const req = JSON.parse(input);
       const ctx: AnswerContext = {};
       if (req?.op === 'proposer' && !req.project) ctx.events = await loadProposalEvents();
+      if (req?.op === 'examiner' && !req.project) ctx.calibration = await loadCalibration();
       process.stdout.write(JSON.stringify(answer(req, ctx)));
     } catch (e) {
       process.stderr.write(`${(e as Error).message}\n`);
