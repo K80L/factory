@@ -6,6 +6,7 @@ import { config } from './config.ts';
 import type { EventRow, FactoryDb, JobRow } from './db.ts';
 import { itemStatus, type BacklogItem, type ItemStatus } from './backlog.ts';
 import { shouldPropose } from './selfbacklog.ts';
+import { spentToday } from './agent.ts';
 
 export const STATIONS = [
   { key: 'backlog', label: 'Backlog', who: '' },
@@ -55,6 +56,7 @@ export interface Line {
     reason: string | null;
   };
   usage: { windows: { name: string; pct: number; resetsAt: number | null }[]; extra: string } | null;
+  spend: { spent: number; cap: number } | null; // today's API-key spend (API-key mode, or anything billed today)
   current: null | {
     kind: 'job' | 'proposal';
     station: StationKey;
@@ -167,6 +169,9 @@ export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: num
     }
   } catch {}
 
+  const spent = spentToday(db, now);
+  const spend: Line['spend'] = config.apiKeyHelper || spent > 0 ? { spent, cap: config.maxUsdPerDay } : null;
+
   // ── per-item history ──
   const history = eventsOf(db, ['proposal', 'exam', 'item_added', 'calibration', 'job_end', 'item_parked']);
   const byItem = new Map<string, { kind: string; d: Record<string, any>; job: number | null }[]>();
@@ -230,6 +235,9 @@ export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: num
   try {
     act = JSON.parse(state('activity') ?? 'null');
   } catch {}
+  // Quiet time counts only while an agent session runs: from its agent_init, or its last output after that.
+  // Before a session starts (setup, gates) there is nothing to be quiet; activity from earlier sessions is ignored.
+  const fresh = (a: typeof act, init: EventRow | undefined) => (!init ? null : a && a.at >= init.ts ? a : { what: 'no output yet', at: init.ts });
   if (running) {
     const evs = db.recentEvents(400, running.id).reverse();
     const lastPhase = evs.filter((e) => e.kind === 'phase').at(-1);
@@ -258,7 +266,9 @@ export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: num
       attempt: running.attempt,
       stationSince: lastPhase?.ts ?? running.started_at,
       startedAt: running.started_at,
-      activity: station === 'build' || running.phase === 'strengthening' ? act : null,
+      activity: station === 'build' || running.phase === 'strengthening'
+        ? fresh(act, evs.filter((e) => e.kind === 'agent_init' && e.ts >= (lastPhase?.ts ?? running.started_at)).at(-1))
+        : null,
       doing: running.phase === 'strengthening' ? 'examiner strengthening the hidden checks' : station === 'build' && lastTool ? `${parse(lastTool).name} ${parse(lastTool).target ?? ''}`.trim() : null,
       gates,
       calibration: cal ? { killed: parse(cal).killed, total: parse(cal).total, score: parse(cal).score } : null,
@@ -279,7 +289,7 @@ export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: num
       attempt: null,
       stationSince: (examining ? lastProposal!.ts : sinceEv?.ts) ?? now,
       startedAt: (examining ? lastProposal!.ts : sinceEv?.ts) ?? now,
-      activity: act,
+      activity: fresh(act, eventsOf(db, ['agent_init'], 1).filter((e) => e.job_id === null && e.ts >= ((examining ? lastProposal!.ts : sinceEv?.ts) ?? 0))[0]),
       doing: tools ? `${parse(tools).name} ${parse(tools).target ?? ''}`.trim() : null,
       gates: {},
       calibration: null,
@@ -337,5 +347,5 @@ export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: num
   }
   feed.reverse();
 
-  return { now, factory, usage, current, items: lineItems, hopper, shipped, needsYou, counters, feed };
+  return { now, factory, usage, spend, current, items: lineItems, hopper, shipped, needsYou, counters, feed };
 }

@@ -5,333 +5,473 @@
 <title>Factory line</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
+  /* A control-room mimic panel (after ISA-101 high-performance HMI):
+     grey and calm while things are normal; blue only for the work in motion;
+     amber and red only for what needs a person. */
   :root {
-    --bg: #0f1216; --panel: #161b22; --line: #2a313b; --text: #d8dee6; --dim: #7d8794;
-    --accent: #6cb6ff; --ok: #4fc483; --warn: #e3b341; --bad: #f47067; --work: #6cb6ff;
-    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: light dark;
+    --floor: #d5d7d9; --panel: #e5e6e8; --well: #dcdee0; --ink: #1f2328; --steel: #5f666e; --pipe: #a9aeb4;
+    --flow: #1f5fa8; --flow-ink: #ffffff; --caution: #b97f00; --caution-bg: #f3e2b3; --alarm: #b81d2f; --alarm-bg: #f3c9cd;
+    --din: "DIN Alternate", "DIN Next", "D-DIN", Bahnschrift, "Barlow Semi Condensed", system-ui, sans-serif;
+    --body: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --floor: #26292d; --panel: #2f3337; --well: #2a2d31; --ink: #e6e8ea; --steel: #9aa1a9; --pipe: #4a5057;
+      --flow: #74a9ec; --flow-ink: #0e1a2b; --caution: #f0b429; --caution-bg: #4a3b12; --alarm: #ff6b6b; --alarm-bg: #4d2226;
+    }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); }
-  header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; padding: 14px 22px; border-bottom: 1px solid var(--line); }
-  h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .02em; }
-  .pill { display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px; border-radius: 999px; background: #1f2630; font-weight: 600; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); }
-  .running .dot { background: var(--ok); box-shadow: 0 0 0 0 rgba(79,196,131,.6); animation: beat 1.6s infinite; }
-  .paused .dot { background: var(--warn); }
-  .halted .dot { background: var(--bad); }
-  @keyframes beat { 70% { box-shadow: 0 0 0 8px rgba(79,196,131,0); } 100% { box-shadow: 0 0 0 0 rgba(79,196,131,0); } }
-  .dim { color: var(--dim); }
-  .meters { display: flex; gap: 18px; margin-left: auto; align-items: center; }
-  .meter { width: 150px; }
-  .meter .lbl { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); }
-  .bar { position: relative; height: 7px; background: #232a33; border-radius: 4px; overflow: hidden; }
-  .bar > i { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 4px; transition: width .6s; }
-  .bar > b { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--warn); }
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; padding: 18px 22px; }
-  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 18px; }
-  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
-  .tabs button { background: none; border: 1px solid var(--line); color: var(--dim); padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
-  .tabs button:first-child { border-radius: 6px 0 0 6px; } .tabs button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
-  .tabs button.on { color: var(--text); background: #222a35; }
-  svg { width: 100%; height: auto; display: block; }
-  .st rect { fill: #1b222b; stroke: var(--line); stroke-width: 1.5; transition: stroke .4s, fill .4s; }
-  .st.active rect { stroke: var(--work); fill: #1a2633; }
-  .st text { fill: var(--text); font-size: 13px; text-anchor: middle; }
-  .st text.who { fill: var(--dim); font-size: 11px; }
-  .belt { stroke: #2b333e; stroke-width: 6; stroke-linecap: round; }
-  .flow { stroke: var(--work); stroke-width: 2; stroke-dasharray: 4 10; animation: flow 1s linear infinite; opacity: .55; }
-  @keyframes flow { to { stroke-dashoffset: -14; } }
-  #token.moving { transition: transform 1.1s cubic-bezier(.6,.05,.3,1); }
-  #token circle.core { fill: var(--work); }
-  #token circle.ring { fill: none; stroke: var(--work); stroke-width: 2; animation: ring 1.8s ease-out infinite; transform-origin: center; transform-box: fill-box; }
-  #token.idle circle.ring { animation: none; opacity: 0; }
-  #token text { fill: #0b1220; font-size: 11px; font-weight: 700; text-anchor: middle; }
-  @keyframes ring { from { opacity: .8; transform: scale(1); } to { opacity: 0; transform: scale(2.4); } }
-  .gate circle { stroke: #0f1216; stroke-width: 1.5; }
-  .g-waiting { fill: #2f3843; } .g-running { fill: var(--work); animation: blink 1s infinite; } .g-pass { fill: var(--ok); } .g-fail { fill: var(--bad); }
-  @keyframes blink { 50% { opacity: .35; } }
-  .parked circle { fill: var(--warn); } .stuck circle { fill: var(--bad); }
-  .stopped-item text { fill: var(--dim); font-size: 10px; text-anchor: middle; }
-  .hop circle { fill: #3a4554; } .hop.f circle { fill: #4b5d74; }
-  .shipped text { fill: var(--ok); font-size: 12px; text-anchor: middle; }
-  .bubble { fill: #aeb8c4; font-size: 12px; text-anchor: middle; }
-  .now { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; margin-top: 12px; font-size: 13px; }
-  .now > :nth-child(odd) { color: var(--dim); }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; color: var(--dim); font-weight: 500; font-size: 12px; border-bottom: 1px solid var(--line); padding: 4px 8px 6px 0; }
-  td { border-bottom: 1px solid #1f262f; padding: 7px 8px 7px 0; vertical-align: top; }
-  .state { white-space: nowrap; font-weight: 600; }
-  .s-done { color: var(--ok); } .s-running { color: var(--work); } .s-pending { color: var(--dim); } .s-stuck { color: var(--bad); } .s-parked, .s-blocked { color: var(--warn); }
-  .path { display: flex; flex-wrap: wrap; gap: 4px; }
-  .path span { background: #1f2630; border-radius: 4px; padding: 0 6px; font-size: 11.5px; color: #aeb8c4; white-space: nowrap; }
-  .path span.bad { color: var(--bad); } .path span.ok { color: var(--ok); }
-  ul { list-style: none; margin: 0; padding: 0; }
-  li { padding: 6px 0; border-bottom: 1px solid #1f262f; }
-  li:last-child { border-bottom: 0; }
-  .need-stop { color: var(--bad); } .need-warn { color: var(--warn); } .need-info { color: var(--text); }
-  .feed { max-height: 420px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .feed li { padding: 2px 0; border: 0; display: grid; grid-template-columns: 62px 1fr; overflow-wrap: anywhere; }
-  .feed .t-ok { color: var(--ok); } .feed .t-bad { color: var(--bad); } .feed .t-warn { color: var(--warn); } .feed .t-dim { color: var(--dim); }
-  footer { display: flex; flex-wrap: wrap; gap: 28px; padding: 0 22px 22px; }
-  .num { font-size: 22px; font-weight: 600; } .num + div { font-size: 12px; color: var(--dim); }
-  .empty { color: var(--dim); font-style: italic; }
-  #err { display: none; background: #3b1d1d; color: var(--bad); padding: 8px 22px; }
+  body { margin: 0; background: var(--floor); color: var(--ink); font: 14px/1.5 var(--body); }
+  .din { font-family: var(--din); font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 2px solid var(--flow); outline-offset: 2px; }
+
+  /* status strip */
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--pipe); }
+  h1 { margin: 0; font: 600 19px/1 var(--din); letter-spacing: .01em; }
+  .state { display: flex; align-items: baseline; gap: 10px; }
+  .state b { font: 600 17px/1 var(--din); }
+  .state span { color: var(--steel); }
+  .lamp { width: 11px; height: 11px; border-radius: 50%; background: var(--pipe); border: 1.5px solid var(--steel); align-self: center; }
+  .s-running .lamp { background: var(--flow); border-color: var(--flow); }
+  .s-paused .lamp { background: var(--caution); border-color: var(--caution); }
+  .s-halted .lamp { background: var(--alarm); border-color: var(--alarm); }
+  .gauges { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-left: auto; }
+  .gauge { min-width: 170px; }
+  .gauge .row { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+  .gauge .row span { color: var(--steel); }
+  .gauge .row b { font: 600 15px/1.2 var(--din); font-variant-numeric: tabular-nums; }
+  .bar { position: relative; height: 6px; margin-top: 4px; background: var(--well); border: 1px solid var(--pipe); }
+  .bar i { position: absolute; inset: 0 auto 0 0; background: var(--steel); }
+  .bar i.caution { background: var(--caution); } .bar i.alarm { background: var(--alarm); }
+  .bar u { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); }
+  #fresh { color: var(--steel); font-size: 13px; }
+  .alarm-text { color: var(--alarm); }
+
+  /* alarm band: only when something needs a person */
+  #alarms { display: grid; gap: 1px; background: var(--pipe); }
+  #alarms:empty { display: none; }
+  .alarm { display: grid; grid-template-columns: 6px 1fr; background: var(--panel); }
+  .alarm::before { content: ""; background: var(--steel); }
+  .alarm p { margin: 0; padding: 9px 18px; max-width: 110ch; }
+  .alarm.stop { background: var(--alarm-bg); } .alarm.stop::before { background: var(--alarm); }
+  .alarm.warn { background: var(--caution-bg); } .alarm.warn::before { background: var(--caution); }
+  .alarm code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+
+  main { padding: 20px 24px 28px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .scroll { overflow-x: auto; }
+  .scroll > svg { min-width: 760px; }
+  @media (max-width: 600px) { header, main { padding-left: 14px; padding-right: 14px; } .gauges { margin-left: 0; } }
+  section { background: var(--panel); border: 1px solid var(--pipe); border-radius: 3px; }
+  h2 { margin: 0; font: 600 16px/1.2 var(--din); }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px 0; }
+  .body { padding: 10px 16px 14px; }
+
+  .tabs { display: inline-flex; border: 1px solid var(--pipe); border-radius: 3px; overflow: hidden; }
+  .tabs button { font: 13px/1 var(--body); color: var(--steel); background: none; border: 0; padding: 6px 12px; cursor: pointer; }
+  .tabs button + button { border-left: 1px solid var(--pipe); }
+  .tabs button[aria-selected="true"] { color: var(--ink); background: var(--well); font-weight: 600; }
+
+  /* the mimic diagram */
+  svg { display: block; width: 100%; height: auto; }
+  .pipe { stroke: var(--pipe); stroke-width: 10; stroke-linecap: butt; }
+  .flow { stroke: var(--flow); stroke-width: 3; stroke-dasharray: 8 8; }
+  .running-line .flow { animation: flow 1.2s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -16; } }
+  .st rect.body { fill: var(--panel); stroke: var(--steel); stroke-width: 1.5; }
+  .st rect.cap { fill: transparent; }
+  .st.on rect.body { stroke: var(--flow); stroke-width: 2.5; }
+  .st.on rect.cap { fill: var(--flow); }
+  .st text { fill: var(--ink); font: 600 16px var(--din); text-anchor: middle; }
+  .st text.sub { fill: var(--steel); font: 13px var(--body); }
+  .gl { stroke: var(--steel); stroke-width: 1.5; fill: var(--well); }
+  .gl.pass { fill: var(--steel); } .gl.running { fill: var(--flow); stroke: var(--flow); } .gl.fail { fill: var(--alarm); stroke: var(--alarm); }
+  .gl.running { animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { fill: var(--well); } }
+  #tag rect { fill: var(--flow); }
+  #tag text.id { fill: var(--flow-ink); font: 600 15px var(--din); text-anchor: middle; }
+  #tag line { stroke: var(--flow); stroke-width: 2; }
+  #tag text.say { fill: var(--steel); font: 13px var(--body); }
+  #tag.idle rect, #tag.idle line { fill: var(--well); stroke: var(--steel); }
+  #tag.idle text.id { fill: var(--steel); }
+  .stop-tag rect { fill: var(--panel); stroke-width: 1.5; }
+  .stop-tag.stuck rect { stroke: var(--alarm); } .stop-tag.parked rect { stroke: var(--caution); }
+  .stop-tag text { font: 600 13px var(--din); text-anchor: middle; }
+  .stop-tag.stuck text { fill: var(--alarm); } .stop-tag.parked text { fill: var(--caution); }
+  .stop-tag line { stroke: var(--pipe); stroke-width: 1.5; stroke-dasharray: 3 3; }
+
+  .now { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, max-content)); gap: 6px 40px; margin: 10px 0 0; padding-top: 12px; border-top: 1px solid var(--pipe); }
+  .now div { min-width: 0; }
+  .now dt { color: var(--steel); font-size: 12.5px; }
+  .now dd { margin: 0; overflow-wrap: anywhere; }
+  .now .wide { grid-column: 1 / -1; }
+
+  .lower { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 20px; align-items: start; }
+  @media (max-width: 1000px) { .lower { grid-template-columns: minmax(0, 1fr); } }
+  aside { display: grid; gap: 20px; }
+
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font: 600 13px var(--din); color: var(--steel); padding: 4px 10px 6px 0; border-bottom: 1.5px solid var(--steel); }
+  td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--pipe); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td.id { font: 600 15px var(--din); white-space: nowrap; }
+  td.title { max-width: 46ch; min-width: 16ch; }
+  .st-done { color: var(--ink); } .st-running { color: var(--flow); font-weight: 600; } .st-pending, .st-blocked { color: var(--steel); }
+  .st-stuck { color: var(--alarm); font-weight: 600; } .st-parked { color: var(--caution); font-weight: 600; }
+  td.state { white-space: nowrap; }
+  .path { display: flex; flex-wrap: wrap; gap: 3px 4px; }
+  .path span { padding: 0 6px; border: 1px solid var(--pipe); border-radius: 2px; font-size: 12.5px; color: var(--steel); white-space: nowrap; }
+  .path span.past { text-decoration: line-through; text-decoration-color: var(--pipe); }
+  .path span.bad { color: var(--alarm); border-color: var(--alarm); text-decoration: none; }
+  .path span.bad.parked { color: var(--caution); border-color: var(--caution); } .path span.ok { color: var(--ink); border-color: var(--steel); font-weight: 600; }
+  .dim { color: var(--steel); }
+
+  ol, ul { list-style: none; margin: 0; padding: 0; }
+  .list li { padding: 8px 0; border-bottom: 1px solid var(--pipe); }
+  .list li:last-child { border-bottom: 0; }
+  .feed { max-height: 460px; overflow: auto; }
+  .feed li { display: grid; grid-template-columns: 78px 1fr; gap: 8px; padding: 3px 0; font-size: 13px; overflow-wrap: anywhere; }
+  .feed li span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .feed time { color: var(--steel); font-family: var(--din); font-variant-numeric: tabular-nums; }
+  .feed .bad { color: var(--alarm); } .feed .warn { color: var(--caution); } .feed .dim { color: var(--steel); } .feed .ok { font-weight: 600; }
+  .empty { color: var(--steel); }
+
+  .counters { display: flex; flex-wrap: wrap; gap: 12px 44px; padding: 4px 2px 0; }
+  .counters b { display: block; font: 600 30px/1.1 var(--din); font-variant-numeric: tabular-nums; }
+  .counters span { color: var(--steel); font-size: 13px; }
+
+  #err { display: none; padding: 9px 24px; background: var(--alarm-bg); border-bottom: 1px solid var(--alarm); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .running-line .flow, .gl.running { animation: none; }
+  }
 </style>
 </head>
 <body>
-<div id="err"></div>
+<div id="err" role="alert"></div>
 <header>
   <h1>Factory line</h1>
-  <span id="pill" class="pill"><span class="dot"></span><span id="pilltext">…</span></span>
-  <span id="since" class="dim"></span>
-  <div class="meters" id="meters"></div>
+  <div class="state" id="state"><span class="lamp"></span><b id="statetext">Connecting</b><span id="statedetail"></span></div>
+  <div class="gauges" id="gauges"></div>
+  <span id="fresh"></span>
 </header>
+<div id="alarms" role="status" aria-live="polite"></div>
 <main>
-  <div>
-    <section>
-      <h2><span id="linetitle">The line, right now</span><span class="tabs"><button id="b-diagram" class="on">Diagram</button><button id="b-table">Table</button></span></h2>
-      <div id="v-diagram">
-        <svg id="svg" viewBox="0 0 1040 250" aria-label="factory line"></svg>
-        <div class="now" id="now"></div>
+  <section>
+    <div class="head">
+      <h2>The line</h2>
+      <div class="tabs" role="tablist" aria-label="View">
+        <button id="b-diagram" role="tab" aria-selected="true" aria-controls="v-diagram">Diagram</button>
+        <button id="b-table" role="tab" aria-selected="false" aria-controls="v-table">Table</button>
       </div>
-      <div id="v-table" hidden></div>
-    </section>
+    </div>
+    <div class="body">
+      <div id="v-diagram" role="tabpanel">
+        <div class="scroll"><svg id="svg" viewBox="0 0 1100 150" role="img" aria-label="Where the current work is on the factory line"></svg></div>
+        <dl class="now" id="now"></dl>
+      </div>
+      <div id="v-table" role="tabpanel" hidden></div>
+    </div>
+  </section>
+  <div class="lower">
     <section>
-      <h2>Every item and the path it took</h2>
-      <div id="items"></div>
+      <div class="head"><h2>Items and the path each took</h2></div>
+      <div class="body" id="items"></div>
     </section>
+    <aside>
+      <section><div class="head"><h2>Event log</h2></div><div class="body"><ol class="feed" id="feed"></ol></div></section>
+      <section><div class="head"><h2>Merged today</h2></div><div class="body"><ul class="list" id="shipped"></ul></div></section>
+      <section><div class="head"><h2>Up next</h2></div><div class="body"><ul class="list" id="hopper"></ul></div></section>
+    </aside>
   </div>
-  <div>
-    <section><h2>Needs you</h2><ul id="needs"></ul></section>
-    <section><h2>Shipped today</h2><ul id="shipped"></ul></section>
-    <section><h2>Next in the hopper</h2><ul id="hopper"></ul></section>
-    <section><h2>Live feed</h2><ul class="feed" id="feed"></ul></section>
-  </div>
+  <div class="counters" id="counters"></div>
 </main>
-<footer id="counters"></footer>
 <script>
 const STATIONS = [
   ['backlog', 'Backlog', ''], ['propose', 'Propose', 'proposer'], ['examine', 'Hidden checks', 'examiner'],
   ['build', 'Build', 'builder'], ['gates', 'Gates', 'kernel'], ['calibrate', 'Plant bugs', 'kernel'], ['merge', 'Merge', 'kernel'],
 ];
-const GATES = ['scope', 'tests', 'holdout', 'regression'];
-const X0 = 70, DX = 135, Y = 110, W = 112, H = 58;
+const GATES = [['scope', 'scope'], ['tests', 'tests'], ['holdout', 'hidden checks'], ['regression', 'regression']];
+const X0 = 82, DX = 156, Y = 100, W = 128, H = 68;
 const sx = (k) => X0 + STATIONS.findIndex((s) => s[0] === k) * DX;
+const label = (k) => STATIONS.find((s) => s[0] === k)[1];
 const NS = 'http://www.w3.org/2000/svg';
+const SVG_TAGS = new Set(['svg', 'rect', 'circle', 'text', 'line', 'g', 'title']);
 const $ = (id) => document.getElementById(id);
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 function el(tag, attrs = {}, text) {
-  const e = tag === 'svg' || ['rect', 'circle', 'text', 'line', 'g', 'path', 'title'].includes(tag) ? document.createElementNS(NS, tag) : document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null) e.setAttribute(k, v);
+  const e = SVG_TAGS.has(tag) ? document.createElementNS(NS, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null && v !== false) e.setAttribute(k, v);
   if (text !== undefined) e.textContent = text;
   return e;
 }
 const ago = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`; };
-const clock = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-const hm = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+const hm = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const money = (n) => `$${n.toFixed(2)}`;
 
-// ── static parts of the diagram ──
+// ── the static mimic: pipe, stations, gate lamps, the work tag ──
 const svg = $('svg');
-svg.append(el('line', { class: 'belt', x1: X0, y1: Y, x2: sx('merge') + 70, y2: Y }));
+svg.append(el('line', { class: 'pipe', x1: X0 - W / 2 - 14, y1: Y, x2: sx('merge') + W / 2 + 14, y2: Y }));
 const flow = el('line', { class: 'flow', x1: X0, y1: Y, x2: X0, y2: Y });
 svg.append(flow);
-const stEls = {};
-for (const [k, label, who] of STATIONS) {
+const st = {};
+for (const [k, name, who] of STATIONS) {
   const g = el('g', { class: 'st' });
-  g.append(el('rect', { x: sx(k) - W / 2, y: Y - H / 2, width: W, height: H, rx: 9 }));
-  g.append(el('text', { x: sx(k), y: Y - 4 }, label));
-  g.append(el('text', { class: 'who', x: sx(k), y: Y + 14 }, who));
+  g.append(el('rect', { class: 'body', x: sx(k) - W / 2, y: Y - H / 2, width: W, height: H, rx: 3 }));
+  g.append(el('rect', { class: 'cap', x: sx(k) - W / 2, y: Y - H / 2, width: W, height: 5, rx: 1 }));
+  g.append(el('text', { x: sx(k), y: Y - 3 }, name));
+  const sub = el('text', { class: 'sub', x: sx(k), y: Y + 19 }, who);
+  g.append(sub);
   svg.append(g);
-  stEls[k] = g;
+  st[k] = { g, sub };
 }
-const gateG = el('g');
-GATES.forEach((name, i) => {
-  const c = el('g', { class: 'gate' });
-  const circle = el('circle', { cx: sx('gates') - 36 + i * 24, cy: Y + H / 2 + 14, r: 7, class: 'g-waiting' });
-  circle.append(el('title', {}, name));
-  c.append(circle);
-  c.append(el('text', { x: sx('gates') - 36 + i * 24, y: Y + H / 2 + 34, class: 'bubble', 'font-size': 9 }, name[0].toUpperCase()));
-  gateG.append(c);
+st.gates.sub.remove();
+const lamps = GATES.map(([key, name], i) => {
+  const c = el('circle', { class: 'gl', cx: sx('gates') - 33 + i * 22, cy: Y + 15, r: 6 });
+  c.append(el('title', {}, name));
+  svg.append(c);
+  return c;
 });
-svg.append(gateG);
-const calG = el('g');
-svg.append(calG);
-const dynamic = el('g');
-svg.append(dynamic);
-const token = el('g', { id: 'token', class: 'idle' });
-token.append(el('circle', { class: 'ring', cx: 0, cy: 0, r: 15 }), el('circle', { class: 'core', cx: 0, cy: 0, r: 15 }), el('text', { x: 0, y: 4 }, ''));
-const bubble = el('text', { class: 'bubble', x: 22, y: 4, 'text-anchor': 'start', style: 'text-anchor:start;fill:#d8dee6' }, '');
-token.append(bubble);
-svg.append(token);
+const stopped = el('g');
+svg.append(stopped);
+const tag = el('g', { id: 'tag', class: 'idle' });
+const TAG_Y = Y - H / 2 - 30;
+tag.append(
+  el('line', { x1: 0, y1: 13, x2: 0, y2: 25 }),
+  el('rect', { x: -27, y: -13, width: 54, height: 26, rx: 2 }),
+  el('text', { class: 'id', x: 0, y: 5 }, ''),
+  el('text', { class: 'say', x: 36, y: 5 }, ''),
+);
+svg.append(tag);
+const tagId = tag.querySelector('text.id'), tagSay = tag.querySelector('text.say');
 
-let view = 'diagram';
-$('b-diagram').onclick = () => { view = 'diagram'; $('b-diagram').classList.add('on'); $('b-table').classList.remove('on'); $('v-diagram').hidden = false; $('v-table').hidden = true; };
-$('b-table').onclick = () => { view = 'table'; $('b-table').classList.add('on'); $('b-diagram').classList.remove('on'); $('v-diagram').hidden = true; $('v-table').hidden = false; };
+// The tag slides to a new station; one motion, only when the work moves.
+let tagX = null, tagAnim = 0;
+function moveTag(x) {
+  if (tagX === null || reduceMotion.matches) { tagX = x; tag.setAttribute('transform', `translate(${x} ${TAG_Y})`); return; }
+  const from = tagX, t0 = performance.now(), dur = 700;
+  cancelAnimationFrame(tagAnim);
+  const step = (t) => {
+    const p = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - p, 3);
+    tagX = from + (x - from) * e;
+    tag.setAttribute('transform', `translate(${tagX} ${TAG_Y})`);
+    if (p < 1) tagAnim = requestAnimationFrame(step);
+  };
+  tagAnim = requestAnimationFrame(step);
+}
 
-let last = null, lastAt = 0;
+// ── view tabs ──
+function show(view) {
+  for (const v of ['diagram', 'table']) {
+    $('b-' + v).setAttribute('aria-selected', String(v === view));
+    $('v-' + v).hidden = v !== view;
+  }
+}
+$('b-diagram').onclick = () => { show('diagram'); shownStation = null; if (last?.current) followStation(last.current.station); };
+$('b-table').onclick = () => show('table');
+
+function gauge(name, valueText, pct, markPct, tip) {
+  const g = el('div', { class: 'gauge', title: tip });
+  const row = el('div', { class: 'row' });
+  row.append(el('span', {}, name), el('b', {}, valueText));
+  const bar = el('div', { class: 'bar' });
+  const fill = el('i', { class: pct >= 100 ? 'alarm' : pct >= (markPct ?? 80) ? 'caution' : '' });
+  fill.style.width = Math.min(100, pct) + '%';
+  bar.append(fill);
+  if (markPct !== null) { const m = el('u'); m.style.left = `calc(${markPct}% - 1px)`; bar.append(m); }
+  g.append(row, bar);
+  return g;
+}
+
+// Turn "npm run x" and file paths in alarm text into code.
+function richText(parent, text) {
+  const parts = text.split(/(npm run [\w:-]+(?: -- [\w:-]+)?|\.factory\/STOP|FACTORY_[A-Z_]+)/);
+  parts.forEach((p, i) => parent.append(i % 2 ? el('code', {}, p) : document.createTextNode(p)));
+}
+
+let last = null, lastAt = 0, shownStation = null;
+
+// On a narrow screen the diagram scrolls; keep the active station in view when it changes.
+function followStation(k) {
+  const box = svg.parentElement;
+  if (k === shownStation || box.scrollWidth <= box.clientWidth) return;
+  shownStation = k;
+  const x = (sx(k) / 1100) * svg.clientWidth;
+  box.scrollTo({ left: x - box.clientWidth / 2, behavior: reduceMotion.matches ? 'auto' : 'smooth' });
+}
 
 function render(d) {
   const now = Date.now();
-  const f = d.factory;
-  // header
-  $('pill').className = 'pill ' + f.state;
-  $('pilltext').textContent = f.state === 'running' ? (f.phase === 'idle' ? 'idle' : 'running') : f.state;
-  $('since').textContent = f.state === 'running' && f.since ? `self-running since ${hm(f.since)}` : f.state === 'paused' ? `until ${hm(f.pausedUntil)}` : '';
-  const meters = $('meters'); meters.replaceChildren();
+  const f = d.factory, c = d.current;
+
+  // status strip
+  const word = f.state === 'running' ? (c ? 'Running' : 'Idle') : f.state[0].toUpperCase() + f.state.slice(1);
+  $('state').className = 'state s-' + f.state;
+  $('statetext').textContent = word;
+  $('statedetail').textContent = c
+    ? `${label(c.station)}${c.item ? ' on ' + c.item : ''}`
+    : f.state === 'paused' ? `until ${hm(f.pausedUntil)}`
+    : f.state === 'running' ? 'waiting for work' : '';
+  const gauges = $('gauges'); gauges.replaceChildren();
+  if (d.spend) {
+    const pct = d.spend.cap > 0 ? (d.spend.spent / d.spend.cap) * 100 : 0;
+    gauges.append(gauge('Spent today', `${money(d.spend.spent)} of ${money(d.spend.cap)}`, pct, null, 'Billed to the API key since midnight. The factory pauses at the cap until midnight.'));
+  }
   if (d.usage) {
     for (const w of d.usage.windows) {
-      const m = el('div', { class: 'meter' });
-      const lbl = el('div', { class: 'lbl' });
-      lbl.append(el('span', {}, w.name.replace('_', ' ')), el('span', {}, `${w.pct}%`));
-      const bar = el('div', { class: 'bar' });
-      const fill = el('i'); fill.style.width = Math.min(100, w.pct) + '%';
-      if (w.pct >= 80) fill.style.background = 'var(--warn)';
-      const mark = el('b'); mark.style.left = '80%';
-      bar.append(fill, mark); m.append(lbl, bar);
-      if (w.resetsAt) m.title = `resets ${new Date(w.resetsAt).toLocaleString()} · factory pauses at 80%`;
-      meters.append(m);
+      gauges.append(gauge(w.name.replace('_', ' ') + ' usage', `${w.pct}%`, w.pct, 80, w.resetsAt ? `Resets ${new Date(w.resetsAt).toLocaleString()}. The factory pauses at 80%.` : 'The factory pauses at 80%.'));
     }
-    meters.append(el('span', { class: d.usage.extra === 'off' ? 'dim' : 'need-stop' }, `extra usage: ${d.usage.extra}`));
+    const ex = el('div', { class: 'gauge' }); const er = el('div', { class: 'row' });
+    er.append(el('span', {}, 'Extra usage'), el('b', { class: d.usage.extra === 'off' ? '' : 'alarm-text' }, d.usage.extra));
+    ex.append(er); gauges.append(ex);
   }
 
-  // diagram
-  const c = d.current;
-  for (const [k] of STATIONS) stEls[k].classList.toggle('active', !!c && c.station === k);
-  dynamic.replaceChildren(); calG.replaceChildren();
-  // hopper dots at backlog
-  d.hopper.slice(0, 8).forEach((h, i) => {
-    const g = el('g', { class: 'hop' + (h.source === 'factory' ? ' f' : '') });
-    g.append(el('circle', { cx: sx('backlog') - 42 + (i % 8) * 12, cy: Y - H / 2 - 12, r: 4.5 }));
-    g.firstChild.append(el('title', {}, `${h.id} ${h.title}`));
-    dynamic.append(g);
-  });
-  if (d.hopper.length) dynamic.append(el('text', { class: 'bubble', x: sx('backlog'), y: Y - H / 2 - 24 }, `${d.hopper.length} waiting`));
-  // stopped items under the station where they stopped
+  // alarm band
+  // Rebuilt only when it changes, so screen readers don't hear it every poll.
+  const alarms = $('alarms'), alarmKey = JSON.stringify(d.needsYou);
+  if (alarms.dataset.key !== alarmKey) {
+    alarms.dataset.key = alarmKey;
+    alarms.replaceChildren(...d.needsYou.map((n) => {
+      const row = el('div', { class: 'alarm ' + n.level });
+      const p = el('p'); richText(p, n.text); row.append(p);
+      return row;
+    }));
+  }
+
+  // the mimic
+  svg.classList.toggle('running-line', !!c && f.state === 'running');
+  for (const [k] of STATIONS) st[k].g.classList.toggle('on', !!c && c.station === k);
+  st.backlog.sub.textContent = d.hopper.length ? `${d.hopper.length} waiting` : 'empty';
+  const done = d.items.filter((i) => i.status === 'done').length;
+  st.merge.sub.textContent = `${done} merged`;
+  st.calibrate.sub.textContent = c?.calibration ? `${c.calibration.killed} of ${c.calibration.total} caught` : c?.station === 'calibrate' ? 'planting' : 'kernel';
+  const gates = c?.gates ?? {};
+  GATES.forEach(([key], i) => lamps[i].setAttribute('class', 'gl ' + (gates[key] ?? 'waiting')));
+
+  stopped.replaceChildren();
   const under = {};
   for (const it of d.items.filter((i) => i.endedAt)) {
     const n = (under[it.endedAt] = (under[it.endedAt] ?? 0) + 1);
-    const x = sx(it.endedAt) - 40 + (n - 1) * 26, y = Y + H / 2 + 58;
-    const g = el('g', { class: it.status === 'parked' ? 'parked' : 'stuck' });
-    const circle = el('circle', { cx: x, cy: y, r: 6 });
-    circle.append(el('title', {}, `${it.id} ${it.title}: ${it.status}${it.note ? ' — ' + it.note : ''}`));
-    g.append(circle);
-    const t = el('g', { class: 'stopped-item' }); t.append(el('text', { x, y: y + 18 }, it.id));
-    dynamic.append(g, t);
+    const x = sx(it.endedAt) - W / 2 + 22 + (n - 1) * 50, y = Y + H / 2 + 30;
+    const g = el('g', { class: 'stop-tag ' + (it.status === 'parked' ? 'parked' : 'stuck') });
+    g.append(el('line', { x1: x, y1: Y + H / 2, x2: x, y2: y - 11 }));
+    g.append(el('rect', { x: x - 21, y: y - 11, width: 42, height: 22, rx: 2 }));
+    g.append(el('text', { x, y: y + 5 }, it.id));
+    g.append(el('title', {}, `${it.id} ${it.title}: ${it.status}${it.note ? '. ' + it.note : ''}`));
+    stopped.append(g);
   }
-  // shipped count
-  const done = d.items.filter((i) => i.status === 'done').length;
-  const sg = el('g', { class: 'shipped' });
-  sg.append(el('text', { x: sx('merge') + 2, y: Y - H / 2 - 12 }, `✓ ${done} merged`));
-  dynamic.append(sg);
+  svg.setAttribute('viewBox', `0 0 1100 ${Object.keys(under).length ? 192 : 150}`);
 
-  // gates & calibration
-  const gates = c?.gates ?? {};
-  GATES.forEach((name, i) => gateG.children[i].firstChild.setAttribute('class', 'g-' + (gates[name] ?? 'waiting')));
-  if (c?.calibration) {
-    const { killed, total, score } = c.calibration;
-    const x = sx('calibrate') - 40, y = Y + H / 2 + 10;
-    calG.append(el('rect', { x, y, width: 80, height: 7, rx: 3, fill: '#2f3843' }));
-    calG.append(el('rect', { x, y, width: 80 * score, height: 7, rx: 3, fill: score >= 0.7 ? 'var(--ok)' : 'var(--warn)' }));
-    calG.append(el('rect', { x: x + 56, y: y - 3, width: 2, height: 13, fill: 'var(--warn)' }));
-    calG.append(el('text', { class: 'bubble', x: sx('calibrate'), y: y + 22 }, `${killed}/${total} bugs caught`));
-  } else if (c?.station === 'calibrate') {
-    calG.append(el('text', { class: 'bubble', x: sx('calibrate'), y: Y + H / 2 + 20 }, 'planting bugs…'));
-  }
-
-  // token (no slide on the very first paint)
-  if (last && !token.dataset.painted) { token.dataset.painted = '1'; requestAnimationFrame(() => token.classList.add('moving')); }
-  svg.setAttribute('viewBox', `0 0 1040 ${d.items.some((i) => i.endedAt) ? 250 : 200}`);
   if (c) {
-    token.classList.remove('idle');
-    token.style.transform = `translate(${sx(c.station)}px, ${Y - H / 2 - 30}px)`;
-    token.querySelector('text').textContent = c.item ?? '?';
+    tag.setAttribute('class', '');
+    moveTag(sx(c.station));
+    followStation(c.station);
+    tagId.textContent = c.item ?? 'new';
     const a = c.activity, quiet = a ? now - a.at : 0;
-    bubble.textContent = a ? (quiet > 60_000 ? `quiet ${ago(quiet)}` : a.what) : c.station === 'gates' ? 'checking' : '';
+    tagSay.textContent = a ? (quiet > 60_000 ? `quiet for ${ago(quiet)}` : a.what) : c.station === 'gates' ? 'checking' : '';
     const from = c.kind === 'proposal' ? sx('propose') : sx('build');
     flow.setAttribute('x1', Math.min(from, sx(c.station))); flow.setAttribute('x2', sx(c.station));
   } else {
-    token.classList.add('idle');
-    token.style.transform = `translate(${sx('backlog')}px, ${Y - H / 2 - 30}px)`;
-    token.querySelector('text').textContent = '';
-    bubble.textContent = f.state === 'paused' ? 'paused' : f.state === 'running' ? 'waiting for work' : 'stopped';
-    flow.setAttribute('x2', X0);
-  }
-  const nowEl = $('now'); nowEl.replaceChildren();
-  const row = (k, v) => nowEl.append(el('div', {}, k), el('div', {}, v));
-  if (c) {
-    row('Work', `${c.item ? c.item + ' · ' : ''}${c.title}`);
-    row('Step', `${STATIONS.find((s) => s[0] === c.station)[1]} — ${c.who}${c.attempt ? ` · try ${c.attempt}` : ''}${c.examRound ? ` · round ${c.examRound}` : ''}`);
-    row('In this step', `${ago(now - c.stationSince)} (whole job ${ago(now - c.startedAt)})`);
-    if (c.doing) row('Last action', c.doing);
-    if (c.activity) row('Model', `${c.activity.what} · last output ${ago(now - c.activity.at)} ago`);
-  } else {
-    row('Now', f.state === 'paused' ? `paused until ${hm(f.pausedUntil)}: ${f.reason}` : f.state === 'running' ? 'no work in progress' : (f.reason ?? 'factory is not running'));
+    tag.setAttribute('class', 'idle');
+    moveTag(sx('backlog'));
+    followStation('backlog');
+    tagId.textContent = '–';
+    tagSay.textContent = f.state === 'paused' ? 'paused' : f.state === 'running' ? 'waiting for work' : 'stopped';
+    flow.setAttribute('x1', X0); flow.setAttribute('x2', X0);
   }
 
-  // table view (current step per item)
+  // detail row under the diagram
+  const nowEl = $('now'); nowEl.replaceChildren();
+  const fact = (k, v, wide) => { const w = el('div', { class: wide ? 'wide' : '' }); w.append(el('dt', {}, k), el('dd', {}, v)); nowEl.append(w); };
+  if (c) {
+    fact('Work', `${c.item ? c.item + ' ' : ''}${c.title}`, true);
+    fact('Step', `${label(c.station)}, by the ${c.who}`);
+    if (c.attempt) fact('Try', String(c.attempt));
+    if (c.examRound) fact('Round', String(c.examRound));
+    fact('In this step', ago(now - c.stationSince));
+    fact('Whole job', ago(now - c.startedAt));
+    if (c.station === 'gates') fact('Gates', GATES.map(([key, name]) => `${name} ${({ pass: '✓', fail: '✗', running: '…' })[gates[key]] ?? '·'}`).join(', '));
+    if (c.doing) fact('Last action', c.doing, true);
+  } else {
+    fact('Now', f.state === 'paused' ? `Paused until ${hm(f.pausedUntil)}${f.reason ? ': ' + f.reason : ''}.` : f.state === 'running' ? 'No work in progress.' : (f.reason ?? 'The factory is not running.'), true);
+  }
+
+  // table view
   const tv = $('v-table'); tv.replaceChildren();
   const t = el('table'); const hr = el('tr');
-  for (const h of ['Work', 'Step', 'Who', 'Doing right now', 'Try', 'In this step', 'State']) hr.append(el('th', {}, h));
+  for (const h of ['Item', 'Work', 'Step', 'Doing now', 'Try', 'In step', 'State']) hr.append(el('th', {}, h));
   t.append(hr);
-  const active = d.items.filter((i) => i.status !== "done");
   if (c && c.kind === 'proposal' && !c.item) {
     const r = el('tr');
-    for (const v of ['new item', STATIONS.find((s) => s[0] === c.station)[1], c.who, c.doing ?? (c.activity?.what ?? ''), '', ago(now - c.stationSince), 'being proposed']) r.append(el('td', {}, v));
+    r.append(el('td', { class: 'id' }, 'new'));
+    for (const v of ['being proposed', label(c.station), c.doing ?? c.activity?.what ?? '', '', ago(now - c.stationSince)]) r.append(el('td', {}, v));
+    r.append(el('td', { class: 'state st-running' }, 'running'));
     t.append(r);
   }
-  for (const it of active) {
+  for (const it of d.items.filter((i) => i.status !== 'done')) {
     const cur = c && c.item === it.id ? c : null;
     const r = el('tr');
-    r.append(el('td', {}, `${it.id} ${it.title}`));
-    r.append(el('td', {}, cur ? STATIONS.find((s) => s[0] === cur.station)[1] : it.endedAt ? STATIONS.find((s) => s[0] === it.endedAt)[1] : 'Backlog'));
-    r.append(el('td', {}, cur ? cur.who : ''));
+    r.append(el('td', { class: 'id' }, it.id), el('td', { class: 'title' }, it.title));
+    r.append(el('td', {}, cur ? label(cur.station) : it.endedAt ? label(it.endedAt) : 'Backlog'));
     r.append(el('td', {}, cur ? cur.doing ?? cur.activity?.what ?? '' : it.note ?? ''));
     r.append(el('td', {}, cur?.attempt ? String(cur.attempt) : it.attempts ? String(it.attempts) : ''));
     r.append(el('td', {}, cur ? ago(now - cur.stationSince) : ''));
-    r.append(el('td', { class: `state s-${it.status}` }, cur ? 'being worked on' : it.status));
+    r.append(el('td', { class: `state st-${cur ? 'running' : it.status}` }, cur ? 'running' : it.status));
     t.append(r);
   }
-  if (t.children.length === 1) tv.append(el('div', { class: 'empty' }, 'Nothing open: every item is merged.'));
-  else tv.append(t);
+  const tw = el('div', { class: 'scroll' }); tw.append(t);
+  tv.append(t.children.length > 1 ? tw : el('p', { class: 'empty' }, 'Nothing open. Every item is merged.'));
 
-  // all items with paths
+  // every item and its path
   const items = $('items'); items.replaceChildren();
   const it2 = el('table'); const h2 = el('tr');
-  for (const h of ['Item', 'By', 'Path through the factory', 'Checks', 'State']) h2.append(el('th', {}, h));
+  for (const h of ['Item', 'Title', 'By', 'Path through the line', 'Checks', 'State']) h2.append(el('th', {}, h));
   it2.append(h2);
   for (const it of [...d.items].reverse()) {
     const r = el('tr');
-    r.append(el('td', {}, `${it.id} ${it.title}`));
+    r.append(el('td', { class: 'id' }, it.id), el('td', { class: 'title' }, it.title));
     r.append(el('td', { class: 'dim' }, it.source === 'factory' ? 'factory' : 'you'));
     const p = el('div', { class: 'path' });
-    for (const s of it.path) p.append(el('span', { class: /failed|parked/.test(s) ? 'bad' : s === 'merged' ? 'ok' : '' }, s));
+    // Red only while the item is stopped there; failures it got past are history.
+    const stoppedNow = it.status === 'stuck' || it.status === 'parked';
+    for (const s of it.path) p.append(el('span', { class: /failed|parked/.test(s) ? (stoppedNow ? (/parked/.test(s) ? 'bad parked' : 'bad') : 'past') : s === 'merged' ? 'ok' : '' }, s));
     const td = el('td'); td.append(p); r.append(td);
-    r.append(el('td', {}, it.checks === null ? '' : `${Math.round(it.checks * 100)}%`));
-    r.append(el('td', { class: `state s-${it.status}` }, it.status));
+    r.append(el('td', { class: 'din' }, it.checks === null ? '' : `${Math.round(it.checks * 100)}%`));
+    r.append(el('td', { class: `state st-${it.status}` }, it.status === 'done' ? '✓ merged' : it.status));
     it2.append(r);
   }
-  items.append(it2);
+  const iw = el('div', { class: 'scroll' }); iw.append(it2); items.append(iw);
 
-  // side panels
-  const list = (id, rows, empty) => { const u = $(id); u.replaceChildren(...(rows.length ? rows : [el('li', { class: 'empty' }, empty)])); };
-  list('needs', d.needsYou.map((n) => el('li', { class: 'need-' + n.level }, n.text)), 'Nothing. It is running on its own.');
+  // side lists
+  const list = (id, rows, empty) => $(id).replaceChildren(...(rows.length ? rows : [el('li', { class: 'empty' }, empty)]));
+  list('feed', d.feed.map((e) => {
+    const li = el('li', { class: e.tone === 'ok' ? 'ok' : e.tone || '' });
+    li.append(el('time', { datetime: new Date(e.ts).toISOString() }, clock(e.ts)), el('span', { title: e.text }, (e.job ? `job ${e.job}: ` : '') + e.text));
+    return li;
+  }), 'No events yet.');
   list('shipped', d.shipped.map((s) => {
-    const li = el('li'); li.append(el('div', {}, `${hm(s.at)} · ${s.id} ${s.title}`));
-    const p = el('div', { class: 'path' }); for (const x of s.path) p.append(el('span', { class: x === 'merged' ? 'ok' : '' }, x));
-    li.append(p, el('div', { class: 'dim' }, `${s.minutes} min from start to merge`)); return li;
+    const li = el('li');
+    li.append(el('div', {}, `${s.id} ${s.title}`), el('div', { class: 'dim' }, `merged at ${hm(s.at)}, ${s.minutes} min from start`));
+    return li;
   }), 'Nothing merged yet today.');
-  list('hopper', d.hopper.map((h) => el('li', {}, `${h.id} ${h.title}${h.source === 'factory' ? '  · by factory' : ''}`)), 'Empty: the proposer writes the next item when the factory is free.');
-  list('feed', d.feed.map((e) => { const li = el('li', { class: e.tone ? 't-' + e.tone : '' }); li.append(el('span', { class: 'dim' }, clock(e.ts).slice(0, 8)), el('span', {}, (e.job ? `#${e.job} ` : '') + e.text)); return li; }), 'No events yet.');
+  list('hopper', d.hopper.map((h) => el('li', {}, `${h.id} ${h.title}${h.source === 'factory' ? ' (by the factory)' : ''}`)), 'Empty. The proposer writes the next item when the line is free.');
 
   // counters
   const k = d.counters; const ft = $('counters'); ft.replaceChildren();
-  const stat = (n, label) => { const g = el('div'); g.append(el('div', { class: 'num' }, n), el('div', {}, label)); ft.append(g); };
-  stat(String(k.mergedToday), 'items merged today');
-  stat(k.firstTry === null ? '–' : `${Math.round(k.firstTry * 100)}%`, 'merged on the first try');
-  stat(k.medianMinutes === null ? '–' : `${k.medianMinutes} min`, 'median time, start to merge');
+  const stat = (n, text) => { const g = el('div'); g.append(el('b', {}, n), el('span', {}, text)); ft.append(g); };
+  stat(String(k.mergedToday), 'merged today');
   stat(`${k.failedToday} of ${k.startedToday}`, 'jobs failed today');
-  stat(String(k.merged), 'items merged in all');
+  stat(k.firstTry === null ? '–' : `${Math.round(k.firstTry * 100)}%`, 'merged on the first try');
+  stat(k.medianMinutes === null ? '–' : `${k.medianMinutes} min`, 'median, start to merge');
+  stat(String(k.merged), 'merged in all');
+}
+
+function freshness() {
+  if (!last) return;
+  const f = last.factory;
+  $('fresh').textContent = `${f.since && f.state !== 'stopped' && f.state !== 'halted' ? `started ${hm(f.since)}, ` : ''}updated ${ago(Date.now() - lastAt)} ago`;
 }
 
 async function tick() {
@@ -340,14 +480,16 @@ async function tick() {
     const d = await r.json();
     if (d.error) throw new Error(d.error);
     last = d; lastAt = Date.now(); $('err').style.display = 'none';
-    render(d);
+    render(d); freshness();
   } catch (e) {
-    $('err').textContent = `can't read the factory: ${e.message}`; $('err').style.display = 'block';
+    const msg = `Can't read the factory: ${e.message}`;
+    if ($('err').textContent !== msg) $('err').textContent = msg;
+    $('err').style.display = 'block';
   }
 }
 tick();
 setInterval(tick, 2000);
-setInterval(() => { if (last) $('linetitle').textContent = `The line, right now · updated ${ago(Date.now() - lastAt)} ago`; }, 1000);
+setInterval(freshness, 1000);
 </script>
 </body>
 </html>

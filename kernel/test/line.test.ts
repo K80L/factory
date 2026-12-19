@@ -83,3 +83,37 @@ test('line: no heartbeat means stopped; a STOP file means halted', () => {
   assert.equal(l.factory.reason, 'extra usage turned on');
   assert.equal(l.needsYou[0].level, 'stop');
 });
+
+test('line: today\'s API-key spend; activity from an earlier run is not shown as the builder going quiet', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'line-'));
+  const db = new FactoryDb(path.join(dir, 'f.db'));
+  const now = Date.now();
+  db.event('factory_start', { pid: 1 });
+  db.event('agent_result', { role: 'builder', cost_usd: 1.25, api_key: true });
+  db.event('agent_result', { role: 'builder', cost_usd: 9, api_key: false }); // a subscription estimate, not billed
+  db.setState('heartbeat', String(now));
+  db.setState('activity', JSON.stringify({ what: 'writing', at: now - 3 * 3600_000 }));
+  const j = db.createJob('001', 1, 'job/1');
+  db.updateJob(j, { phase: 'building' });
+  const items = [item('001', 'One')];
+  const stopFile = path.join(dir, 'STOP');
+  db.event('phase', { phase: 'building' }, j);
+  let l = buildLine(db, items, { stopFile });
+  assert.equal(l.spend?.spent, 1.25);
+  assert.equal(l.current?.station, 'build');
+  assert.equal(l.current?.activity, null, 'no session yet: nothing to be quiet');
+  assert.ok(!l.needsYou.some((n) => /quiet/.test(n.text)), 'no "quiet" warning from stale activity');
+  // A session that starts and never says anything is flagged after 5 minutes, counted from its start.
+  db.event('agent_init', { model: 'm' }, j);
+  l = buildLine(db, items, { stopFile });
+  assert.equal(l.current?.activity?.what, 'no output yet');
+  assert.ok(!l.needsYou.some((n) => /quiet/.test(n.text)));
+  const later = Date.now() + 6 * 60_000;
+  db.setState('heartbeat', String(later));
+  l = buildLine(db, items, { stopFile, now: later });
+  assert.ok(l.needsYou.some((n) => /builder has been quiet for 6 min/.test(n.text)), JSON.stringify(l.needsYou));
+  db.setState('activity', JSON.stringify({ what: 'thinking', at: Date.now() }));
+  l = buildLine(db, items, { stopFile });
+  assert.equal(l.current?.activity?.what, 'thinking');
+  db.close();
+});
