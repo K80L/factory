@@ -3,6 +3,7 @@
 import { builderPrompt, examinerPrompt, proposerPrompt, strengthenPrompt } from './prompts.ts';
 import { projectBuilderPrompt, projectExaminerPrompt, projectProposerPrompt, projectStrengthenPrompt } from './project-prompts.ts';
 import { plantedBugsBlock, withPlantedBugs } from './planted.ts';
+import { loadRepeatedFailures, repeatedFailures } from './repeat-failures.ts';
 import { engineChangeNotes } from './pinned.ts';
 import type { TestFile } from './pinned.ts';
 import { droppedProposals } from './dropped.ts';
@@ -75,7 +76,8 @@ export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
     {
       const notes = engineChangeNotes(`${req.item?.title ?? ''}\n${req.item?.body ?? ''}`, ctx?.testFiles ?? []);
       const planted = plantedBugsBlock();
-      return { prompt: withPlantedBugs(builderPrompt(req.item, req.previousFailure), notes ? `${notes}\n\n${planted}` : planted) };
+      const repeated = req.attempt >= 3 && req.item?.id ? repeatedFailures(loadRepeatedFailures(String(req.item.id))) : '';
+      return { prompt: withPlantedBugs(builderPrompt(req.item, req.previousFailure, repeated), notes ? `${notes}\n\n${planted}` : planted) };
     }
     case 'proposer':
       return {

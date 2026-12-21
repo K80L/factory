@@ -26,7 +26,7 @@ node --test test/*.test.ts
 - If an existing test fails because of your change, fix your code. Edit the existing test only if this item's contract requires the old behavior to change.
 `;
 
-export function builderPrompt(item: Item, previousFailure?: string): string {
+export function builderPrompt(item: Item, previousFailure?: string, repeated?: string): string {
   const digest = failureDigest(previousFailure);
   const retry = previousFailure
     ? `
@@ -54,7 +54,7 @@ ${item.body}
 - Before you finish, run \`node --test\` on your test files and leave them passing.
 - Don't run git commit; the factory commits your work.
 - End with a short summary: what you built, how you checked it, and anything left undone. Don't say something works unless you ran it.
-${FINISHED_SECTION}${retry}`;
+${FINISHED_SECTION}${retry}${retry && repeated ? `\n${repeated}` : ''}`;
 }
 
 export interface ItemSummary {
