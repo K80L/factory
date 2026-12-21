@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { FactoryDb } from '../kernel/db.ts';
 import type { JobStatus } from '../kernel/db.ts';
-import { classifyFailure } from '../src/failures.ts';
+import { classifyFailure, projectOf, summarize, parseArgs } from '../src/failures.ts';
 
 const CLI = path.join(import.meta.dirname, '..', 'src', 'failures.ts');
 
@@ -160,6 +160,67 @@ test('empty database and no unsuccessful jobs', (t) => {
   const ok = fixture(t, [['001', 'merged', '2026-12-01T00:00:00Z', null], ['002', 'running', '2026-12-01T00:00:00Z', null]]);
   r = run('--db', ok);
   assert.equal(r.stdout, '# Failure causes\nUnsuccessful jobs: 0 of 2\n\nNo unsuccessful jobs.\n');
+});
+
+test('projectOf', () => {
+  assert.equal(projectOf('019'), 'factory');
+  assert.equal(projectOf('cookbook:003'), 'cookbook');
+  assert.equal(projectOf('a:b:c'), 'a');
+  assert.equal(projectOf(''), 'factory');
+});
+
+test('summarize returns per-project rows sorted by name', () => {
+  const job = (id: number, item_id: string, status: string) => ({ id, item_id, status, started_at: 0, failure: null });
+  const s = summarize([job(1, '001', 'merged'), job(2, 'cookbook:001', 'failed'), job(3, 'cookbook:002', 'merged'), job(4, '002', 'failed'), job(5, 'alpha:1', 'limited')]);
+  assert.deepEqual(s.projects, [
+    { project: 'alpha', jobs: 1, unsuccessful: 1 },
+    { project: 'cookbook', jobs: 2, unsuccessful: 1 },
+    { project: 'factory', jobs: 2, unsuccessful: 1 },
+  ]);
+  assert.deepEqual(summarize([]).projects, []);
+});
+
+test('parseArgs --project', () => {
+  assert.equal(parseArgs(['--db', 'x', '--project', 'cookbook']).project, 'cookbook');
+  assert.equal(parseArgs(['--db', 'x']).project, undefined);
+  assert.throws(() => parseArgs(['--db', 'x', '--project']));
+  assert.throws(() => parseArgs(['--db', 'x', '--project', '']));
+  assert.throws(() => parseArgs(['--db', 'x', '--project', '--json']));
+});
+
+const MIXED: Fixture[] = [
+  ['001', 'failed', '2026-12-01T00:00:00Z', 'gate "tests" failed'],
+  ['cookbook:003', 'failed', '2026-12-01T00:00:00Z', 'gate "regression" failed'],
+  ['cookbook:004', 'merged', '2026-12-01T00:00:00Z', null],
+];
+
+test('--project filters end to end', (t) => {
+  const file = fixture(t, MIXED);
+  let r = run('--db', file, '--project', 'cookbook');
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.split('\n');
+  assert.equal(lines[0], '# Failure causes');
+  assert.equal(lines[1], 'Unsuccessful jobs: 1 of 2 (project: cookbook)');
+  assert.match(r.stdout, /cookbook:003/);
+  assert.doesNotMatch(r.stdout, /\| 001 \|/);
+  assert.doesNotMatch(r.stdout, /## By project/);
+  r = run('--db', file, '--project', 'factory');
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /cookbook/);
+  assert.match(r.stdout, /\| 001 \|/);
+  r = run('--db', file, '--project', 'nope');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Unsuccessful jobs: 0 of 0 \(project: nope\)$/m);
+  assert.match(r.stdout, /No unsuccessful jobs\./);
+  assert.deepEqual(JSON.parse(run('--db', file, '--project', 'nope', '--json').stdout).projects, []);
+});
+
+test('By project section appears only with other projects failing', (t) => {
+  const only = fixture(t, [MIXED[0]]);
+  assert.doesNotMatch(run('--db', only).stdout, /## By project/);
+  const r = run('--db', fixture(t, MIXED));
+  assert.match(r.stdout, /\n\n## By project\n\| project \| jobs \| unsuccessful \|\n\|---\|---\|---\|\n\| cookbook \| 2 \| 1 \|\n\| factory \| 1 \| 1 \|\n$/);
+  assert.equal(JSON.parse(run('--db', fixture(t, MIXED), '--json').stdout).projects.length, 2);
 });
 
 test('bad input exits 2 with nothing on stdout', (t) => {
