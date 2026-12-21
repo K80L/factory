@@ -13,11 +13,14 @@ import type { CalibrationRow } from '../calibration.ts';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readdir, readFile } from 'node:fs/promises';
+import { readdirSync, readFileSync } from 'node:fs';
+import { frozenClaims } from './frozen.ts';
 
 export interface AnswerContext {
   events?: EventRow[];
   calibration?: CalibrationRow[];
   testFiles?: TestFile[];
+  doneItems?: { id: string; text: string }[];
 }
 
 const HOW_TO_DECIDE = '\n\n# How to decide\n';
@@ -69,6 +72,33 @@ function withLessons(prompt: string, itemText: string, ctx?: AnswerContext): str
   return `${prompt.slice(0, end)}\n\n${lessons}${prompt.slice(end)}`;
 }
 
+/** Full text of the done items' backlog files. Unreadable files are skipped. */
+function doneItemTexts(req: any, ctx?: AnswerContext): { id: string; text: string }[] {
+  if (ctx?.doneItems) return ctx.doneItems;
+  const root = process.env.FACTORY_ROOT;
+  if (!root) return [];
+  const out: { id: string; text: string }[] = [];
+  try {
+    const dir = path.join(root, 'backlog');
+    const files = readdirSync(dir).filter((f) => f.endsWith('.md')).sort();
+    for (const it of Array.isArray(req.items) ? req.items : []) {
+      if (it?.status !== 'done') continue;
+      const id = String(it.id);
+      const file = files.find((f) => f.startsWith(`${id}-`));
+      if (!file) continue;
+      try {
+        out.push({ id, text: readFileSync(path.join(dir, file), 'utf8') });
+      } catch {}
+    }
+  } catch {}
+  return out;
+}
+
+function frozenSection(req: any, ctx?: AnswerContext): string {
+  const block = frozenClaims(doneItemTexts(req, ctx));
+  return block ? `\n\n${block}` : '';
+}
+
 export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
   if (req?.project) return answerForProject(req, ctx);
   switch (req?.op) {
@@ -84,7 +114,7 @@ export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
         prompt: withBlock(
           proposerPrompt(req.charter, req.items, req.snapshotDb),
           droppedProposals(ctx?.events ?? [], (req.items ?? []).map((i: any) => i.id)),
-        ) + scorecardBlock(req.scorecard),
+        ) + frozenSection(req, ctx) + scorecardBlock(req.scorecard),
       };
     case 'examiner':
       return { prompt: withLessons(examinerPrompt(req.itemText, req.outPath), req.itemText, ctx) + (req.feedback ? `\n\n# Your previous attempt was rejected\n${req.feedback}` : '') };
