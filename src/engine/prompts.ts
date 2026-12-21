@@ -102,6 +102,8 @@ const CHECK_RULES = `# Rules for the checks
 - At least 5 separate test() cases. Only node built-ins. TypeScript is run by node with type stripping.
 - Hidden from the builder: describe failures with clear assertion messages, since the builder sees only those.`;
 
+export const CLAUSE_MESSAGE_RULE = `- Every assertion must carry a message that names the contract clause or numbered point it checks (for example "contract 4"). If the contract has no numbering, the message quotes a few words of the clause. The message must also state the expected and actual values, for example \`contract 4: expected "node:test", got \${actual}\`. An assertion that no clause of the contract justifies must be removed, because the builder cannot know that behavior.`;
+
 export function examinerPrompt(itemText: string, outPath: string): string {
   return `You are the examiner in an unattended software factory. Write the hidden acceptance checks for the backlog item below. A different agent will implement the item later without ever seeing your checks; your checks alone decide whether its code reaches main. Weak checks let broken code in. Over-specified checks reject correct code. Nobody will answer questions.
 
@@ -109,6 +111,7 @@ export function examinerPrompt(itemText: string, outPath: string): string {
 ${itemText}
 
 ${CHECK_RULES}
+${CLAUSE_MESSAGE_RULE}
 
 # Examples
 holdout/ contains checks written for earlier items. Read them for style.

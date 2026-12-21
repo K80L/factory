@@ -2,6 +2,7 @@
 // `project`). Starts as a copy of the kernel's fallbacks in kernel/prompts.ts;
 // the factory owns this file and may improve it.
 import type { ItemSummary } from './prompts.ts';
+import { CLAUSE_MESSAGE_RULE } from './prompts.ts';
 import { failureDigest } from './failure-digest.ts';
 import { regressionDigest } from './regression-digest.ts';
 
@@ -150,6 +151,7 @@ ${aboutProject(p)}
 ${itemText}
 
 ${projectCheckRules(p)}
+${CLAUSE_MESSAGE_RULE}
 
 # Deliverable
 Write the checks to \`${outPath}\` (one file, at most about 500 lines). You are in a checkout of the project's main branch, with dependencies installed; read the code so your checks call it the way it really works. Write a first version early, run it, then refine: a session that runs out of time before writing the file produces nothing.
