@@ -5,7 +5,7 @@ import { FactoryDb } from '../kernel/db.ts';
 import type { EventRow } from '../kernel/db.ts';
 import { parseSince } from './report.ts';
 
-const USAGE = 'usage: node src/proposals.ts --db <path> [--since <date>] [--json]';
+const USAGE = 'usage: node src/proposals.ts --db <path> [--since <date>] [--project <name>] [--json]';
 
 export type ProposalOutcome = 'accepted' | 'rejected' | 'invalid' | 'skip' | 'pending';
 
@@ -52,7 +52,7 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 const idOf = (v: unknown): string | null => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : null);
 
 /** Groups proposal, exam and item_added events into proposals. Pure. */
-export function summarizeProposals(events: EventRow[], since?: number): ProposalSummary {
+export function summarizeProposals(events: EventRow[], since?: number, project?: string): ProposalSummary {
   const from = since ?? -Infinity;
   const sorted = [...events].sort((a, b) => a.id - b.id);
   const all: Proposal[] = [];
@@ -62,6 +62,7 @@ export function summarizeProposals(events: EventRow[], since?: number): Proposal
   for (const e of sorted) {
     if (e.kind !== 'proposal' && e.kind !== 'exam' && e.kind !== 'item_added') continue;
     const d = parseData(e.data);
+    if (project !== undefined && (typeof d.project === 'string' ? d.project : 'factory') !== project) continue;
     if (e.kind === 'proposal') {
       const outcome = d.outcome;
       if (outcome === 'skip' || outcome === 'invalid' || outcome === 'proposed') {
@@ -129,7 +130,7 @@ export function cell(v: string | number | null): string {
 const row = (cells: (string | number | null)[]): string => `| ${cells.map(cell).join(' | ')} |`;
 const minute = (ts: number): string => `${new Date(ts).toISOString().slice(0, 16)}Z`;
 
-export function renderText(s: ProposalSummary): string {
+export function renderText(s: ProposalSummary, project?: string): string {
   const o = s.outcomes;
   const lines = [
     `Proposals: ${s.total} (accepted ${o.accepted}, rejected ${o.rejected}, invalid ${o.invalid}, skip ${o.skip}, pending ${o.pending})`,
@@ -140,6 +141,7 @@ export function renderText(s: ProposalSummary): string {
     '|---|---|---|---|---|---|',
     ...s.proposals.map((p) => row([minute(p.ts), p.outcome, p.id, p.title, p.rounds, p.reason])),
   ];
+  if (project !== undefined) lines.splice(1, 0, `Project: ${project}`);
   const failed = s.proposals.flatMap((p) => p.exams.filter((x) => !x.ok).map((x) => row([p.id, x.round, x.tests, x.fail, x.reason])));
   if (failed.length) {
     lines.push('', '## Failed exam rounds', '| id | round | tests | fail | reason |', '|---|---|---|---|---|', ...failed);
@@ -147,30 +149,32 @@ export function renderText(s: ProposalSummary): string {
   return `${lines.join('\n')}\n`;
 }
 
-export function parseArgs(args: string[]): { db: string; since?: number; json: boolean } {
+export function parseArgs(args: string[]): { db: string; since?: number; json: boolean; project?: string } {
   let db: string | undefined;
   let since: number | undefined;
   let json = false;
+  let project: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === '--json') {
       json = true;
       continue;
     }
-    if (flag !== '--db' && flag !== '--since') throw new Error(`unknown argument: ${flag}`);
+    if (flag !== '--db' && flag !== '--since' && flag !== '--project') throw new Error(`unknown argument: ${flag}`);
     const value = args[++i];
     if (value === undefined || value === '' || value.startsWith('--')) throw new Error(`${flag} needs a value`);
     if (flag === '--db') db = value;
+    else if (flag === '--project') project = value;
     else since = parseSince(value);
   }
   if (db === undefined) throw new Error('--db is required');
-  return { db, since, json };
+  return { db, since, json, project };
 }
 
 export function main(args: string[]): number {
   let out: string;
   try {
-    const { db: file, since, json } = parseArgs(args);
+    const { db: file, since, json, project } = parseArgs(args);
     if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`database not found: ${file}`);
     const db = new FactoryDb(file, { readOnly: true });
     try {
@@ -180,8 +184,8 @@ export function main(args: string[]): number {
             .prepare("select id, ts, job_id, kind, data from events where kind in ('proposal', 'exam', 'item_added') order by id")
             .all() as unknown as EventRow[])
         : [];
-      const summary = summarizeProposals(events, since);
-      out = json ? `${JSON.stringify(summary)}\n` : renderText(summary);
+      const summary = summarizeProposals(events, since, project);
+      out = json ? `${JSON.stringify(project === undefined ? summary : { ...summary, project })}\n` : renderText(summary, project);
     } finally {
       db.close();
     }
