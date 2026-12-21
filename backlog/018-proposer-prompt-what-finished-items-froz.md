@@ -23,7 +23,8 @@ Result:
 - Deterministic: same input gives the same string. No trailing newline.
 
 ### Through `answer`
-For `{op:'proposer'}` without `project`, `answer` reads `${FACTORY_ROOT}/backlog/<file>.md` for the items in `req.items` whose `status` is `done` and whose `id` matches the file's `NNN-` prefix, passes `{id, text}` to `frozenClaims`, and appends the result with a blank line before it when non-empty. A missing or unreadable file is skipped. When `FACTORY_ROOT` is unset or the result is empty, the proposer prompt is byte for byte what it was before this item. The injected context mechanism of `answer` (`AnswerContext`) may carry the item texts so tests don't need the file system.
+For `{op:'proposer'}` without `project`, `answer` reads `${FACTORY_ROOT}/backlog/<file>.md` for the items in `req.items` whose `status` is `done` and whose `id` matches the file's `NNN-` prefix, passes `{id, text}` to `frozenClaims`, and appends the result with a blank line before it when non-empty. A missing or unreadable file is skipped. When `FACTORY_ROOT` is unset or the result is empty, the proposer prompt is byte for byte what it was before this item.
+`answer` itself does this reading, so a direct call `answer(req)` with `FACTORY_ROOT` set in the environment and no context gives the block; it is not enough to read the files only in the CLI. `AnswerContext` may also carry the item texts (for example `ctx.doneItems`); when it does, `answer` uses them instead of reading files.
 
 ## Tests (node:test, execute the real code)
 - Two items, one with the line `The prompt for another project (src/engine/project-prompts.ts) is unchanged byte for byte.` and one with no such line: output has the heading once and exactly one bullet `- <id>: ...`.
