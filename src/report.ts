@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { FactoryDb } from '../kernel/db.ts';
 import type { JobRow } from '../kernel/db.ts';
 
-const USAGE = 'usage: node src/report.ts --db <path> [--since <date>]';
+const USAGE = 'usage: node src/report.ts --db <path> [--since <date>] [--project <name>]';
 const ISO_DATE = /^(\d{4}-\d{2}-\d{2})(?:(T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)(Z|[+-]\d{2}:\d{2})?)?$/;
 
 /** Parses an ISO date or date-time to ms since epoch. UTC unless an offset is given. */
@@ -20,19 +20,21 @@ export function parseSince(text: string): number {
   throw new Error(`invalid --since date: ${text}`);
 }
 
-export function parseArgs(args: string[]): { db: string; since?: number } {
+export function parseArgs(args: string[]): { db: string; since?: number; project?: string } {
   let db: string | undefined;
   let since: number | undefined;
+  let project: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
-    if (flag !== '--db' && flag !== '--since') throw new Error(`unknown argument: ${flag}`);
+    if (flag !== '--db' && flag !== '--since' && flag !== '--project') throw new Error(`unknown argument: ${flag}`);
     const value = args[++i];
     if (!value || value.startsWith('--')) throw new Error(`${flag} needs a value`);
     if (flag === '--db') db = value;
+    else if (flag === '--project') project = value;
     else since = parseSince(value);
   }
   if (db === undefined) throw new Error('--db is required');
-  return { db, since };
+  return { db, since, project };
 }
 
 const dollars = (n: number): string => `$${n.toFixed(2)}`;
@@ -43,8 +45,27 @@ function tableRow(j: JobRow): string {
   return `| ${j.id} | ${j.item_id} | ${j.attempt} | ${j.status} | ${started} | ${minutes} | ${dollars(j.cost_usd)} |`;
 }
 
+const projectOf = (j: JobRow): string => (j.item_id.includes(':') ? j.item_id.slice(0, j.item_id.indexOf(':')) : 'factory');
+
 /** Renders the report for jobs already in id order. */
-export function renderReport(jobs: JobRow[]): string {
+export function renderReport(allJobs: JobRow[], project?: string): string {
+  const jobs = project === undefined ? allJobs : allJobs.filter((j) => projectOf(j) === project);
+  const names = [...new Set(jobs.map(projectOf))].sort((a, b) => {
+    if (a === 'factory') return -1;
+    if (b === 'factory') return 1;
+    return a < b ? -1 : 1;
+  });
+  const byProject =
+    project === undefined && names.length >= 2
+      ? [
+          '## By project',
+          ...names.map((n) => {
+            const mine = jobs.filter((j) => projectOf(j) === n);
+            const merged = mine.filter((j) => j.status === 'merged');
+            return `- ${n}: ${mine.length} jobs, ${merged.length} merged, ${new Set(merged.map((j) => j.item_id)).size} items done`;
+          }),
+        ]
+      : [];
   const count = (...statuses: string[]): number => jobs.filter((j) => statuses.includes(j.status)).length;
   const done = [...new Set(jobs.filter((j) => j.status === 'merged').map((j) => j.item_id))].sort();
   const cost = jobs.reduce((sum, j) => sum + j.cost_usd, 0);
@@ -53,6 +74,7 @@ export function renderReport(jobs: JobRow[]): string {
     `Jobs: ${jobs.length} (merged ${count('merged')}, failed ${count('failed')}, interrupted ${count('limited', 'errored', 'aborted')})`,
     `API-equivalent cost: ${dollars(cost)}`,
     `Items done: ${done.join(', ') || 'none'}`,
+    ...byProject,
     '',
     '| job | item | attempt | status | started | minutes | cost |',
     '|---|---|---|---|---|---|---|',
@@ -63,11 +85,11 @@ export function renderReport(jobs: JobRow[]): string {
 
 function main(args: string[]): number {
   try {
-    const { db: file, since = -Infinity } = parseArgs(args);
+    const { db: file, since = -Infinity, project } = parseArgs(args);
     if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`database not found: ${file}`);
     const db = new FactoryDb(file, { readOnly: true });
     try {
-      process.stdout.write(renderReport(db.jobs().filter((j) => j.started_at >= since)));
+      process.stdout.write(renderReport(db.jobs().filter((j) => j.started_at >= since), project));
     } finally {
       db.close();
     }
