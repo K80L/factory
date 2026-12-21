@@ -17,6 +17,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { frozenClaims } from './frozen.ts';
 import { withLiterals } from './literals.ts';
 import { contractSizeGuide } from './size-guide.ts';
+import { withoutNullFields } from './null-fields.ts';
 
 export interface AnswerContext {
   events?: EventRow[];
@@ -123,7 +124,8 @@ function sizeSection(req: any): string {
   }
 }
 
-export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
+export function answer(rawReq: any, ctx?: AnswerContext): { prompt: string } {
+  const req = withoutNullFields(rawReq);
   if (req?.project) return answerForProject(req, ctx);
   switch (req?.op) {
     case 'builder':

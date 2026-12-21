@@ -6,8 +6,8 @@ const MAX_BULLET = 200;
 const MAX_TOTAL = 1500;
 const HEADING = '# Failing tests (digest)';
 
-export function failureDigest(previousFailure?: string): string {
-  if (previousFailure === undefined || previousFailure.trim() === '') return '';
+export function failureDigest(previousFailure?: string | null): string {
+  if (previousFailure === undefined || previousFailure === null || previousFailure.trim() === '') return '';
   const names: string[] = [];
   const messages = new Map<string, string>();
   let current: string | null = null;

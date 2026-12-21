@@ -5,8 +5,8 @@ const HEADING = '# Regression failure (digest)';
 const MAX_IDS = 10;
 const ID = /^[A-Za-z0-9_:-]{1,100}$/;
 
-export function regressionDigest(previousFailure?: string): string {
-  if (previousFailure === undefined || previousFailure.trim() === '') return '';
+export function regressionDigest(previousFailure?: string | null): string {
+  if (previousFailure === undefined || previousFailure === null || previousFailure.trim() === '') return '';
   const at = previousFailure.indexOf(MARKER);
   if (at < 0) return '';
   const rest = previousFailure.slice(at + MARKER.length);
