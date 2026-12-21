@@ -16,6 +16,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { readdirSync, readFileSync } from 'node:fs';
 import { frozenClaims } from './frozen.ts';
 import { withLiterals } from './literals.ts';
+import { contractSizeGuide } from './size-guide.ts';
 
 export interface AnswerContext {
   events?: EventRow[];
@@ -100,6 +101,28 @@ function frozenSection(req: any, ctx?: AnswerContext): string {
   return block ? `\n\n${block}` : '';
 }
 
+function sizeSection(req: any): string {
+  try {
+    const root = process.env.FACTORY_ROOT;
+    if (!root || !Array.isArray(req.items)) return '';
+    const dir = path.join(root, 'backlog');
+    const files = readdirSync(dir).filter((f) => f.endsWith('.md')).sort();
+    const items: { id: string; status: string; text: string }[] = [];
+    for (const it of req.items) {
+      const id = String(it?.id);
+      const file = files.find((f) => f.startsWith(`${id}-`));
+      if (!file || typeof it.status !== 'string') continue;
+      try {
+        items.push({ id, status: it.status, text: readFileSync(path.join(dir, file), 'utf8') });
+      } catch {}
+    }
+    const block = contractSizeGuide(items);
+    return block ? `\n\n${block}` : '';
+  } catch {
+    return '';
+  }
+}
+
 export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
   if (req?.project) return answerForProject(req, ctx);
   switch (req?.op) {
@@ -115,7 +138,7 @@ export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
         prompt: withBlock(
           proposerPrompt(req.charter, req.items, req.snapshotDb),
           droppedProposals(ctx?.events ?? [], (req.items ?? []).map((i: any) => i.id)),
-        ) + frozenSection(req, ctx) + scorecardBlock(req.scorecard),
+        ) + frozenSection(req, ctx) + sizeSection(req) + scorecardBlock(req.scorecard),
       };
     case 'examiner':
       return { prompt: withLessons(examinerPrompt(req.itemText, req.outPath), req.itemText, ctx) + (req.feedback ? `\n\n# Your previous attempt was rejected\n${req.feedback}` : '') };
