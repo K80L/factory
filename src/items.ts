@@ -1,5 +1,5 @@
 // Item status: which backlog items are stuck and why.
-// Usage: node src/items.ts --db <path> --backlog <dir> [--holdout <dir>] [--max-attempts <n>] [--status <s>] [--json]
+// Usage: node src/items.ts --db <path> --backlog <dir> [--holdout <dir>] [--max-attempts <n>] [--status <s>] [--project <name>] [--json]
 import fs from 'node:fs';
 import path from 'node:path';
 import { FactoryDb } from '../kernel/db.ts';
@@ -8,7 +8,7 @@ import { parseItem } from '../kernel/backlog.ts';
 import type { BacklogItem, ItemStatus } from '../kernel/backlog.ts';
 
 const USAGE =
-  'usage: node src/items.ts --db <path> --backlog <dir> [--holdout <dir>] [--max-attempts <n>] [--status <s>] [--json]';
+  'usage: node src/items.ts --db <path> --backlog <dir> [--holdout <dir>] [--max-attempts <n>] [--status <s>] [--project <name>] [--json]';
 
 export const STATUSES: ItemStatus[] = ['done', 'running', 'pending', 'blocked', 'stuck', 'parked'];
 
@@ -32,6 +32,7 @@ export interface InvalidFile {
 }
 
 export interface Result {
+  project?: string;
   max_attempts: number;
   counts: Record<ItemStatus, number>;
   items: ItemReport[];
@@ -42,6 +43,7 @@ export interface Options {
   holdoutDir?: string;
   maxAttempts: number;
   status?: ItemStatus;
+  project?: string;
 }
 
 export interface Source {
@@ -84,10 +86,11 @@ export function readBacklog(
 }
 
 /** Builds the report for one item, following kernel itemStatus rules. */
-export function describeItem(db: Source, item: BacklogItem, hasChecks: boolean, maxAttempts: number): ItemReport {
-  const jobs = db.jobsForItem(item.id);
+export function describeItem(db: Source, item: BacklogItem, hasChecks: boolean, maxAttempts: number, project?: string): ItemReport {
+  const prefix = project ? `${project}:` : '';
+  const jobs = db.jobsForItem(`${prefix}${item.id}`);
   const failed = jobs.filter((j) => j.status === 'failed').length;
-  const parked = db.getState(`parked:${item.id}`);
+  const parked = db.getState(`parked:${prefix}${item.id}`);
   const parkedReason = parked === undefined ? null : parked;
   let status: ItemStatus;
   if (jobs.some((j) => j.status === 'merged')) status = 'done';
@@ -127,11 +130,13 @@ export function buildReport(db: Source, backlogDir: string, opts: Options): Resu
   const counts = Object.fromEntries(STATUSES.map((s) => [s, 0])) as Record<ItemStatus, number>;
   const reports: ItemReport[] = [];
   for (const { item, hasChecks } of items) {
-    const r = describeItem(db, item, hasChecks, opts.maxAttempts);
+    const r = describeItem(db, item, hasChecks, opts.maxAttempts, opts.project);
     counts[r.status]++;
     if (!opts.status || r.status === opts.status) reports.push(r);
   }
-  return { max_attempts: opts.maxAttempts, counts, items: reports, invalid };
+  const result: Result = { max_attempts: opts.maxAttempts, counts, items: reports, invalid };
+  if (opts.project) result.project = opts.project;
+  return result;
 }
 
 const cell = (s: string): string => s.replace(/\|/g, '/');
@@ -145,6 +150,7 @@ export function formatText(r: Result): string {
   const c = r.counts;
   const total = STATUSES.reduce((n, s) => n + c[s], 0);
   const lines = [
+    ...(r.project ? [`Project: ${r.project}`] : []),
     `Items: ${total} (done ${c.done}, running ${c.running}, pending ${c.pending}, blocked ${c.blocked}, stuck ${c.stuck}, parked ${c.parked})`,
     '',
     '| id | status | failed | jobs | title | reason |',
@@ -166,6 +172,7 @@ interface Args {
   holdout?: string;
   maxAttempts: number;
   status?: ItemStatus;
+  project?: string;
   json: boolean;
 }
 
@@ -176,6 +183,7 @@ export function parseArgs(argv: string[]): Args | string {
   let holdout: string | undefined;
   let maxAttempts = 3;
   let status: ItemStatus | undefined;
+  let project: string | undefined;
   let json = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -183,13 +191,14 @@ export function parseArgs(argv: string[]): Args | string {
       json = true;
       continue;
     }
-    if (a === '--db' || a === '--backlog' || a === '--holdout' || a === '--max-attempts' || a === '--status') {
+    if (a === '--db' || a === '--backlog' || a === '--holdout' || a === '--max-attempts' || a === '--status' || a === '--project') {
       const v = argv[i + 1];
-      if (v === undefined || v.startsWith('--')) return `${a} needs a value`;
+      if (v === undefined || (a === '--project' && v === '') || v.startsWith('--')) return `${a} needs a value`;
       i++;
       if (a === '--db') db = v;
       else if (a === '--backlog') backlog = v;
       else if (a === '--holdout') holdout = v;
+      else if (a === '--project') project = v;
       else if (a === '--max-attempts') {
         if (!/^\d+$/.test(v) || Number(v) < 1) return `--max-attempts must be a positive integer, got "${v}"`;
         maxAttempts = Number(v);
@@ -203,7 +212,7 @@ export function parseArgs(argv: string[]): Args | string {
   }
   if (db === undefined) return '--db is required';
   if (backlog === undefined) return '--backlog is required';
-  return { db, backlog, holdout, maxAttempts, status, json };
+  return { db, backlog, holdout, maxAttempts, status, json, ...(project === undefined ? {} : { project }) };
 }
 
 export function main(argv: string[]): number {
@@ -227,6 +236,7 @@ export function main(argv: string[]): number {
       holdoutDir: args.holdout,
       maxAttempts: args.maxAttempts,
       status: args.status,
+      project: args.project,
     });
   } finally {
     db.close();
