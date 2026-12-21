@@ -75,7 +75,7 @@ When nothing is pending, the factory writes its own next item:
 3. A **red check**: the checks must load, have at least 3 cases, and FAIL on current `main`. Checks that already pass test nothing. The examiner gets two tries, then the proposal is dropped.
 4. The item is committed to `backlog/` (with `source: factory`) and the checks go to `holdout/`.
 
-After a build passes the gates, **calibration** plants up to 30 small bugs in the builder's code (flipped operators, off-by-one numbers, changed strings) and reruns the hidden checks on each. The share caught is the checks' score. It's recorded for every item; for factory-written items it must reach 70% (`FACTORY_MIN_KILL_RATE`) before merging. Below that, the examiner gets one round to strengthen the checks, with the uncaught bugs listed. If they're still weak, the item is **parked** and the work kept on an `unverified/job-N` branch.
+After a build passes the gates, **calibration** plants up to 30 small bugs on the lines the builder added or changed (flipped operators, off-by-one numbers, changed strings) and reruns the hidden checks on each. The share caught is the checks' score. It's recorded for every item; for items whose checks the examiner wrote (factory items and `npm run add` requests) it must reach 70% (`FACTORY_MIN_KILL_RATE`) before merging. Below that, the examiner gets one round to strengthen the checks, with the uncaught bugs listed. If they're still weak, the item is **parked** and the work kept on an `unverified/job-N` branch.
 
 Guards on the loop itself:
 - At most 20 proposals a day (`FACTORY_MAX_PROPOSALS_PER_DAY`); the usage limits are the real brake.

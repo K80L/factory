@@ -120,7 +120,8 @@ The **red check** runs new hidden checks on today's `main` before the item is ac
 They must fail there, because the feature doesn't exist yet; checks that already pass test nothing.
 
 **Planting bugs** (calibration) tests the tests.
-After a build passes the gates, the kernel makes up to 30 small deliberate mistakes anywhere in the source files the job changed: it flips a comparison, changes a number by one, alters a string.
+After a build passes the gates, the kernel makes up to 30 small deliberate mistakes on the source lines the job added or changed: it flips a comparison, changes a number by one, alters a string.
+Older code that shares a file with the change is left alone, because the item's checks are about its own change.
 It reruns the hidden checks on each mutated copy.
 The share of mistakes the checks catch is the **kill rate**.
 For items whose checks the examiner wrote, it must be at least 70%; otherwise broken code could pass them.

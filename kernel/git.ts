@@ -83,6 +83,90 @@ export async function changedFiles(dir: string, base = 'main'): Promise<string[]
   return out ? out.split('\n') : [];
 }
 
+/**
+ * The lines each file has on HEAD that the job added or changed since `base`
+ * (from `git diff -U0`): line numbers in the new version, 1-based.
+ */
+export async function changedLines(dir: string, base = 'main'): Promise<Map<string, Set<number>>> {
+  // A fixed output format, whatever the user's or the repo's git config says: prefixes,
+  // external diff tools, textconv and binary attributes, merged hunks, quoted paths, colors.
+  const out = await git(
+    [
+      '-c', 'core.quotePath=false', 'diff', '-U0', '--inter-hunk-context=0', '--no-color', '--no-renames',
+      '--no-ext-diff', '--no-textconv', '--text', '--src-prefix=a/', '--dst-prefix=b/', `${base}...HEAD`,
+    ],
+    dir,
+  );
+  return parseChangedLines(out);
+}
+
+/** Git's C-style quoting: \" \\ \a \b \t \n \v \f \r and \ooo octal bytes (UTF-8). */
+function unquote(q: string): string {
+  const bytes: number[] = [];
+  const named: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+  for (let i = 0; i < q.length; i++) {
+    const c = q[i];
+    if (c !== '\\') {
+      bytes.push(...Buffer.from(c, 'utf8'));
+      continue;
+    }
+    const oct = /^[0-7]{3}/.exec(q.slice(i + 1));
+    if (oct) {
+      bytes.push(parseInt(oct[0], 8));
+      i += 3;
+    } else if (q[i + 1] in named) {
+      bytes.push(named[q[i + 1]]);
+      i += 1;
+    } else bytes.push(92);
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+/** A `+++` header's path: "b/<path>", with a tab after paths that contain spaces, quoted when git must. */
+function headerPath(raw: string): string | null {
+  let p = raw.replace(/\t$/, '');
+  if (p === '/dev/null') return null;
+  if (p.startsWith('"') && p.endsWith('"')) p = unquote(p.slice(1, -1));
+  return p.startsWith('b/') ? p.slice(2) : p;
+}
+
+export function parseChangedLines(diff: string): Map<string, Set<number>> {
+  const lines = new Map<string, Set<number>>();
+  let file: string | null = null;
+  // File headers only count between "diff --git" and a file's first hunk, so an
+  // added line that happens to read "++ b/x" can't be taken for a header.
+  let inHeader = false;
+  // Inside a hunk: the next line number in the new version. Only "+" lines are changed;
+  // context lines (if git included any) move the counter without counting.
+  let next = 0;
+  let inHunk = false;
+  for (const l of diff.split('\n')) {
+    if (l.startsWith('diff --git ')) {
+      file = null;
+      inHeader = true;
+      inHunk = false;
+      continue;
+    }
+    if (inHeader && l.startsWith('+++ ')) {
+      file = headerPath(l.slice(4));
+      if (file && !lines.has(file)) lines.set(file, new Set());
+      continue;
+    }
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
+    if (h) {
+      inHeader = false;
+      inHunk = true;
+      next = Number(h[1]);
+      continue;
+    }
+    if (!inHunk || !file) continue;
+    if (l.startsWith('+')) lines.get(file)!.add(next++);
+    else if (l.startsWith(' ')) next++;
+    // "-" lines and "\ No newline at end of file" don't exist in the new version.
+  }
+  return lines;
+}
+
 /** Changed files with their status letter (A added, M modified, D deleted, R renamed...). */
 export async function changedFileStatus(dir: string, base = 'main'): Promise<{ status: string; file: string }[]> {
   const out = await git(['diff', '--name-status', '--no-renames', `${base}...HEAD`], dir);
