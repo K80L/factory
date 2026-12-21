@@ -8,7 +8,7 @@ import { builderPrompt } from '../src/engine/prompts.ts';
 import { projectBuilderPrompt } from '../src/engine/project-prompts.ts';
 
 const MAIN = path.join(import.meta.dirname, '..', 'src', 'engine', 'main.ts');
-const item = { id: '042', title: 'Thing', body: '## Contract\n`node src/thing.ts` prints ok.' };
+const item = { id: '042', title: 'Thing', body: '## Contract\nnode src/thing.ts prints ok.' };
 const project = {
   name: 'todo-cli', about: 'A todo list.', stack: 'Python 3.12, pytest', setup: 'true',
   test: 'pytest', protected: ['.git/'], writable: null, network: true, registries: ['pypi.org'],

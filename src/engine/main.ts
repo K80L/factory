@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readdir, readFile } from 'node:fs/promises';
 import { readdirSync, readFileSync } from 'node:fs';
 import { frozenClaims } from './frozen.ts';
+import { withLiterals } from './literals.ts';
 
 export interface AnswerContext {
   events?: EventRow[];
@@ -38,7 +39,7 @@ function answerForProject(req: any, ctx?: AnswerContext): { prompt: string } {
   const p = req.project;
   switch (req.op) {
     case 'builder':
-      return { prompt: withPlantedBugs(projectBuilderPrompt(p, req.item, req.previousFailure ?? undefined), plantedBugsBlock()) };
+      return { prompt: withPlantedBugs(withLiterals(projectBuilderPrompt(p, req.item, req.previousFailure ?? undefined), req.item), plantedBugsBlock()) };
     case 'proposer':
       return {
         prompt: withBlock(
@@ -107,7 +108,7 @@ export function answer(req: any, ctx?: AnswerContext): { prompt: string } {
       const notes = engineChangeNotes(`${req.item?.title ?? ''}\n${req.item?.body ?? ''}`, ctx?.testFiles ?? []);
       const planted = plantedBugsBlock();
       const repeated = req.attempt >= 3 && req.item?.id ? repeatedFailures(loadRepeatedFailures(String(req.item.id))) : '';
-      return { prompt: withPlantedBugs(builderPrompt(req.item, req.previousFailure, repeated), notes ? `${notes}\n\n${planted}` : planted) };
+      return { prompt: withPlantedBugs(withLiterals(builderPrompt(req.item, req.previousFailure, repeated), req.item), notes ? `${notes}\n\n${planted}` : planted) };
     }
     case 'proposer':
       return {
