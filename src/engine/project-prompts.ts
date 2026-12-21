@@ -3,6 +3,7 @@
 // the factory owns this file and may improve it.
 import type { ItemSummary } from './prompts.ts';
 import { failureDigest } from './failure-digest.ts';
+import { regressionDigest } from './regression-digest.ts';
 
 export interface ProjectBrief {
   name: string;
@@ -62,6 +63,8 @@ ${previousFailure.slice(0, 4000)}
 \`\`\`
 `
     : '';
+  const regression = regressionDigest(previousFailure);
+  const regressionSection = regression ? `\n${regression}\n` : '';
   return `You are the builder in an unattended software factory, working on the project "${p.name}". Nobody will answer questions or approve anything, so don't ask. Work until the backlog item below is done, then stop.
 
 ${aboutProject(p)}
@@ -82,7 +85,7 @@ ${process.env.FACTORY_ROOT ? `- Run \`node ${process.env.FACTORY_ROOT}/src/repo-
 - Before you finish, run ${p.test ? `\`${p.test}\`` : "the project's tests"} and leave them passing.
 - Don't run git commit; the factory commits your work. Don't commit or vendor dependency folders.
 - End with a short summary: what you built, how you checked it, and anything left undone. Don't say something works unless you ran it.
-${finishedItemsSection(p)}${retry}`;
+${finishedItemsSection(p)}${retry}${regressionSection}`;
 }
 
 function finishedItemsSection(p: ProjectBrief): string {

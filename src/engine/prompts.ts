@@ -2,6 +2,7 @@
 // (see kernel/engine.ts for the protocol). The factory owns and improves this
 // file; kernel/prompts.ts keeps the original versions as the fallback.
 import { failureDigest } from './failure-digest.ts';
+import { regressionDigest } from './regression-digest.ts';
 
 export interface Item {
   id: string;
@@ -38,6 +39,8 @@ ${previousFailure.slice(0, 4000)}
 \`\`\`
 `
     : '';
+  const regression = regressionDigest(previousFailure);
+  const regressionSection = regression ? `\n${regression}\n` : '';
 
   return `You are the builder in an unattended software factory. Nobody will answer questions or approve anything, so don't ask. Work until the backlog item below is done, then stop.
 
@@ -54,7 +57,7 @@ ${item.body}
 - Before you finish, run \`node --test\` on your test files and leave them passing.
 - Don't run git commit; the factory commits your work.
 - End with a short summary: what you built, how you checked it, and anything left undone. Don't say something works unless you ran it.
-${FINISHED_SECTION}${retry}${retry && repeated ? `\n${repeated}` : ''}`;
+${FINISHED_SECTION}${retry}${regressionSection}${retry && repeated ? `\n${repeated}` : ''}`;
 }
 
 export interface ItemSummary {
