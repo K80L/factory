@@ -98,6 +98,46 @@ for (const [label, build] of [
   });
 }
 
+test('spec reporter message is attached, stack line ignored', () => {
+  const t = '✖ parses flags (1.2ms)\n  AssertionError [ERR_ASSERTION]: expected exit code 2, got 0\n      at foo (file.ts:1:1)';
+  assert.equal(failureDigest(t), `${H}\n- parses flags: expected exit code 2, got 0`);
+  assert.equal(failureDigest('✖ a\n  Error: plain  \t  boom — x'), `${H}\n- a: plain boom - x`);
+});
+
+test('TAP error: message with quotes', () => {
+  assert.equal(failureDigest("not ok 1 - a\n  error: 'bad thing'"), `${H}\n- 1 - a: bad thing`);
+  assert.equal(failureDigest('not ok 1 - a\n  error: "bad"'), `${H}\n- 1 - a: bad`);
+  assert.equal(failureDigest('not ok 1 - a\n  error: "mixed\''), `${H}\n- 1 - a: "mixed'`);
+  assert.equal(failureDigest("not ok 1 - a\n  error: '\"x\"'"), `${H}\n- 1 - a: "x"`);
+  assert.equal(failureDigest("not ok 1 - a\n  error: ''"), `${H}\n- 1 - a`);
+  assert.equal(failureDigest("not ok 1 - a\n  error: '"), `${H}\n- 1 - a: '`);
+});
+
+test('duplicate name: first occurrence without message, later one with', () => {
+  assert.equal(failureDigest('✖ d\n✖ e\n  Error: e msg\n✖ d\n  Error: d msg'), `${H}\n- d: d msg\n- e: e msg`);
+  assert.equal(failureDigest('✖ d\n  Error: first\n✖ d\n  Error: second'), `${H}\n- d: first`);
+});
+
+test('names without a message, and messages go to the nearest name', () => {
+  assert.equal(failureDigest('✖ a\n✖ b\n  AssertionError: for b'), `${H}\n- a\n- b: for b`);
+  assert.equal(failureDigest('Error: early\n✖ a\n  something\n  Error'), `${H}\n- a`);
+  assert.equal(failureDigest('✖ a\n  Error: \n  Error: second'), `${H}\n- a`);
+  assert.equal(failureDigest('✖ \n  Error: orphan\n✖ a'), `${H}\n- a`);
+  assert.equal(failureDigest('✖ a\n  TypeError: nope\n  note: x'), `${H}\n- a`);
+});
+
+test('bullet with message is capped at 200 characters', () => {
+  const out = failureDigest(`✖ a\n  Error: ${'m'.repeat(500)}`).split('\n');
+  assert.equal(out[1].length, 200);
+  assert.ok(out[1].startsWith('- a: mmm'));
+});
+
+test('builderPrompt includes the assertion message', () => {
+  const out = builderPrompt(item, '✖ foo (1ms)\n  AssertionError: expected 2 got 0');
+  assert.ok(out.includes(`${H}\n- foo: expected 2 got 0`));
+  assert.ok(projectBuilderPrompt(brief, item, '✖ foo\n  Error: zap').includes('- foo: zap'));
+});
+
 test('main.ts end to end with FACTORY_ROOT unset', () => {
   const env = { ...process.env };
   delete env.FACTORY_ROOT;
