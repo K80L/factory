@@ -7,6 +7,7 @@ import type { EventRow, FactoryDb, JobRow } from './db.ts';
 import { itemStatus, type BacklogItem, type ItemStatus } from './backlog.ts';
 import { shouldPropose } from './selfbacklog.ts';
 import { spentToday } from './agent.ts';
+import { queuedRequests } from './requests.ts';
 
 export const STATIONS = [
   { key: 'backlog', label: 'Backlog', who: '' },
@@ -74,6 +75,7 @@ export interface Line {
   };
   items: LineItem[];
   hopper: { id: string; title: string; source: string }[];
+  queued: { title: string; at: number }[]; // requests from npm run add, waiting for hidden checks
   shipped: { id: string; title: string; at: number; minutes: number; path: string[] }[];
   needsYou: { level: 'stop' | 'warn' | 'info'; text: string }[];
   counters: { mergedToday: number; startedToday: number; failedToday: number; firstTry: number | null; medianMinutes: number | null; merged: number };
@@ -123,6 +125,14 @@ export function describeEvent(kind: string, d: Record<string, any>): { text: str
           ? { text: 'proposer found nothing worth doing right now', tone: 'dim' }
           : { text: `proposal ${d.outcome}${d.title ? ` "${d.title}"` : ''}: ${d.reason ?? (d.errors ?? []).join('; ')}`, tone: 'warn' };
     case 'exam': return { text: d.ok ? `examiner: ${d.tests} hidden checks accepted (all fail on main)` : `examiner round ${d.round} rejected: ${String(d.reason).split('\n')[0].slice(0, 100)}`, tone: d.ok ? 'ok' : 'warn' };
+    case 'request':
+      return d.outcome === 'queued'
+        ? { text: `you asked for "${d.title}" (npm run add)`, tone: '' }
+        : d.outcome === 'examining'
+          ? { text: `your request: ${d.id} "${d.title}"`, tone: '' }
+          : d.outcome === 'error'
+            ? { text: `your request "${d.title}" hit an error and stays queued: ${d.reason}`, tone: 'warn' }
+            : { text: `your request${d.title ? ` "${d.title}"` : ''} was dropped: ${d.reason}`, tone: 'warn' };
     case 'item_added': return { text: `added backlog ${d.id} "${d.title}"`, tone: 'ok' };
     case 'item_parked': return { text: `parked ${d.item}: ${d.reason}`, tone: 'warn' };
     case 'pause': return { text: `paused until ${new Date(d.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: ${d.reason}`, tone: 'warn' };
@@ -135,7 +145,7 @@ export function describeEvent(kind: string, d: Record<string, any>): { text: str
   }
 }
 
-export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: number; stopFile?: string } = {}): Line {
+export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: number; stopFile?: string; requestsDir?: string } = {}): Line {
   const now = opts.now ?? Date.now();
   const today = midnight(now);
   const jobs = db.jobs();
@@ -187,8 +197,8 @@ export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: num
   const pathOf = (item: BacklogItem): string[] => {
     const p: string[] = [];
     const hist = byItem.get(item.id) ?? [];
-    if (item.source === 'factory') {
-      p.push('proposed');
+    if (item.examinerChecks) {
+      p.push(item.source === 'factory' ? 'proposed' : 'requested by you');
       const exams = hist.filter((h) => h.kind === 'exam' && h.d.round !== 'strengthen');
       const ok = exams.find((h) => h.d.ok);
       if (ok) p.push(`${ok.d.tests} hidden checks${exams.length > 1 ? ` (round ${exams.length})` : ''}`);
@@ -275,8 +285,9 @@ export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: num
       examRound: null,
     };
   } else if (alive && (phase === 'proposing' || phase === 'examining')) {
-    const recent = eventsOf(db, ['proposal', 'exam', 'phase', 'factory_start', 'job_end'], 40);
-    const lastProposal = recent.filter((e) => e.kind === 'proposal' && parse(e).outcome === 'proposed').at(-1);
+    const recent = eventsOf(db, ['proposal', 'request', 'exam', 'phase', 'factory_start', 'job_end'], 40);
+    // The item being examined: the proposer's, or one you queued with npm run add.
+    const lastProposal = recent.filter((e) => (e.kind === 'proposal' && parse(e).outcome === 'proposed') || (e.kind === 'request' && parse(e).outcome === 'examining')).at(-1);
     const sinceEv = recent.at(-1);
     const examining = phase === 'examining' && lastProposal;
     const tools = eventsOf(db, ['tool'], 1)[0];
@@ -340,12 +351,13 @@ export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: num
   };
 
   const feed: Line['feed'] = [];
-  const feedKinds = ['job_start', 'tool', 'say', 'gate', 'calibration', 'job_end', 'merge', 'proposal', 'exam', 'item_added', 'item_parked', 'pause', 'hard_stop', 'agent_result', 'api_retry', 'factory_start', 'factory_stop'];
+  const feedKinds = ['job_start', 'tool', 'say', 'gate', 'calibration', 'job_end', 'merge', 'proposal', 'request', 'exam', 'item_added', 'item_parked', 'pause', 'hard_stop', 'agent_result', 'api_retry', 'factory_start', 'factory_stop'];
   for (const e of eventsOf(db, feedKinds, 40)) {
     const t = describeEvent(e.kind, parse(e));
     if (t) feed.push({ ts: e.ts, job: e.job_id, ...t });
   }
   feed.reverse();
 
-  return { now, factory, usage, spend, current, items: lineItems, hopper, shipped, needsYou, counters, feed };
+  const queued = queuedRequests(opts.requestsDir).flatMap((q) => (q.req ? [{ title: q.req.title, at: q.req.queuedAt }] : []));
+  return { now, factory, usage, spend, current, items: lineItems, hopper, queued, shipped, needsYou, counters, feed };
 }

@@ -12,6 +12,7 @@
     "scorecard": "node --env-file-if-exists=.env --no-warnings kernel/scorecard.ts",
     "doctor": "node --env-file-if-exists=.env --no-warnings kernel/doctor.ts",
     "retry": "node --env-file-if-exists=.env --no-warnings kernel/retry.ts",
+    "add": "node --env-file-if-exists=.env --no-warnings kernel/add.ts",
     "stop": "mkdir -p .factory && echo \"$(date -u +%FT%TZ) stopped by hand\" > .factory/STOP",
     "test": "node --no-warnings --test 'test/**/*.test.ts' 'src/**/*.test.ts'",
     "test:kernel": "node --no-warnings --test 'kernel/test/*.test.ts'"

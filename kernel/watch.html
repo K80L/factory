@@ -388,7 +388,8 @@ function render(d) {
   // the mimic
   svg.classList.toggle('running-line', !!c && f.state === 'running');
   for (const [k] of STATIONS) st[k].g.classList.toggle('on', !!c && c.station === k);
-  st.backlog.sub.textContent = d.hopper.length ? `${d.hopper.length} waiting` : 'empty';
+  const waiting = d.hopper.length + (d.queued?.length ?? 0);
+  st.backlog.sub.textContent = waiting ? `${waiting} waiting` : 'empty';
   const done = d.items.filter((i) => i.status === 'done').length;
   st.merge.sub.textContent = `${done} merged`;
   st.calibrate.sub.textContent = c?.calibration ? `${c.calibration.killed} of ${c.calibration.total} caught` : c?.station === 'calibrate' ? 'planting' : 'kernel';
@@ -505,7 +506,10 @@ function render(d) {
     li.append(el('div', {}, `${s.id} ${s.title}`), el('div', { class: 'dim' }, `merged at ${hm(s.at)}, ${s.minutes} min from start`));
     return li;
   }), 'Nothing merged yet today.');
-  list('hopper', d.hopper.map((h) => el('li', { 'data-item': h.id }, `${h.id} ${h.title}${h.source === 'factory' ? ' (by the factory)' : ''}`)), 'Empty. The proposer writes the next item when the line is free.');
+  list('hopper', [
+    ...(d.queued ?? []).map((q) => { const li = el('li'); li.append(el('div', {}, `Your request: ${q.title}`), el('div', { class: 'dim' }, `queued ${hm(q.at)}; hidden checks are written when the current job finishes`)); return li; }),
+    ...d.hopper.map((h) => el('li', { 'data-item': h.id }, `${h.id} ${h.title}${h.source === 'factory' ? ' (by the factory)' : ''}`)),
+  ], 'Empty. The proposer writes the next item when the line is free. To ask for something, run npm run add -- "what you want".');
 
   // counters
   const k = d.counters; const ft = $('counters'); ft.replaceChildren();
@@ -573,7 +577,7 @@ function renderItem(x) {
 
   const facts = el('dl', { class: 'now' });
   const fact = (k, v) => { const w = el('div'); w.append(el('dt', {}, k), el('dd', {}, v)); facts.append(w); };
-  fact('Written by', x.source === 'factory' ? 'the factory' : 'you');
+  fact('Written by', x.source === 'factory' ? 'the factory' : x.requested ? 'the factory, from your request' : 'you');
   if (x.built?.at) fact('Merged', when(x.built.at));
   fact('Hidden checks', x.hiddenChecks ? `${x.hiddenChecks} file${x.hiddenChecks === 1 ? '' : 's'}` : 'none');
   const score = x.built?.checks ?? x.attempts.find((a) => a.checks)?.checks;

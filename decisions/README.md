@@ -32,3 +32,5 @@ Keep entries short, and update an entry's Decision if we later change course, ra
 | [001](001-done-items-from-main.md) | 2026-12-17 | What's done is read from main, not a machine's local database |
 | [002](002-hidden-checks-scoped.md) | 2026-12-18 | Each item's hidden checks test only that item |
 | [003](003-retry-keeps-history.md) | 2026-12-18 | Retrying a stuck item keeps its history and stops counting it |
+| [004](004-requests-through-a-queue.md) | 2026-12-19 | Your requests go through a queue; only the factory writes the backlog |
+| [005](005-item-ids-never-reused.md) | 2026-12-19 | Item ids are never reused |

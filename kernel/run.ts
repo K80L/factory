@@ -19,7 +19,8 @@ import { countedFailures, itemStatus, loadBacklog, pickNext, type BacklogItem } 
 import { authGuard, runAgent, spendCap, SPEND_CAP_REASON, type AgentResult, type RateLimitInfo } from './agent.ts';
 import { holdoutGate, prepareWorktree, runGates, type GateResult } from './gates.ts';
 import { calibrate, type Calibration } from './calibrate.ts';
-import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, tag, type Ctx, type SessionVerdict } from './selfbacklog.ts';
+import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, tag, takeRequest, type Ctx, type SessionVerdict } from './selfbacklog.ts';
+import { queuedRequests } from './requests.ts';
 import { builderPrompt, projectBuilderPrompt, type ProjectBrief } from './prompts.ts';
 import { selfShare } from './scorecard.ts';
 import { commitPrivate, currentBranch, syncBranch, type SyncResult } from './sync.ts';
@@ -400,7 +401,7 @@ class Factory {
           end('failed', { failure: 'hidden checks passed once and then failed on the same code (flaky checks or flaky code)' });
           return 'failed';
         }
-        if (item.source === 'factory' && cal.score < config.minKillRate) {
+        if (item.examinerChecks && cal.score < config.minKillRate) {
           phase('strengthening');
           const st = await strengthenChecks(this.ctx(), p, item, dir, cal, jobId);
           if (st.verdict === 'billing') {
@@ -629,6 +630,38 @@ class Factory {
             ? `factory's own work waits: it used ${Math.round(share.share * 100)}% of this week's usage (cap ${Math.round(share.cap * 100)}%)`
             : `factory's own work resumes (${Math.round(share.share * 100)}% of this week's usage)`);
         }
+        // Items you asked for with npm run add come first: hidden checks, then into the backlog.
+        // They're committed to main in the root checkout, like proposals.
+        if (queuedRequests().length && all.some((p) => p.self)) {
+          if (await rootOnMain()) {
+            idleLogged = false;
+            const o = await takeRequest(this.ctx());
+            if (o === 'billing') {
+              stopReason = 'billing guard';
+              break;
+            }
+            if (o === 'error') {
+              this.consecutiveErrors++;
+              if (this.consecutiveErrors >= config.maxConsecutiveErrors) {
+                // Requests come before jobs, so one that keeps failing blocks everything: say which.
+                const q = queuedRequests()[0];
+                stopReason = `${this.consecutiveErrors} errors in a row${q ? `, while taking your request "${q.req?.title ?? path.basename(q.file)}" (to cancel it, delete ${path.relative(config.root, q.file)})` : ''}`;
+                this.hardStop(stopReason);
+                break;
+              }
+              if (!ONCE) await wait(60_000 * this.consecutiveErrors);
+            } else this.consecutiveErrors = 0;
+            if (ONCE) {
+              stopReason = 'took one request (--once)';
+              break;
+            }
+            continue;
+          }
+          if (db.getState('request_wait') !== 'root') {
+            db.setState('request_wait', 'root');
+            log('a queued request waits: the root checkout is not on main (requests are committed there)');
+          }
+        } else if (db.getState('request_wait')) db.setState('request_wait', null);
         const preferred = held ? all.filter((p) => !p.self) : all;
         let projects = preferred;
         let next = this.nextJob(preferred);

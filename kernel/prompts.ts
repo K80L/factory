@@ -64,6 +64,32 @@ ${list}
 Set skip to true (and leave the other fields short) only if nothing worth building fits the charter.`;
 }
 
+/** npm run add: turn the owner's plain request into one item, in the proposer's shape. */
+export function drafterPrompt(request: string, items: ItemSummary[]): string {
+  const list = items.length
+    ? items.map((i) => `- ${i.id} [${i.status}] (${i.source}) ${i.title}`).join('\n')
+    : '(none yet)';
+  return `You write backlog items for an unattended software factory that builds and improves itself. The factory's owner asked for the item below. Turn their request into exactly ONE backlog item. Nobody will answer questions, and the owner reads your draft before anything is built.
+
+# The owner's request
+${request}
+
+# Backlog so far
+${list}
+
+# How to write it
+- Build what the owner asked for, not something else. Where the request leaves a detail open, choose the simplest reading that does what they want, and say what you chose in the rationale.
+- Look at the repository: src/, test/, docs/ (what exists), kernel/ (how the factory works), CLAUDE.md (conventions).
+- Builders may change only src/, test/ and docs/. If the request needs anything else (kernel/, backlog/, package.json, the factory line page in kernel/watch.html, the gates or the sandbox), set skip to true and say in the rationale which part needs a person, and what part, if any, the factory could build instead.
+- If it overlaps an existing item, or is too big for one builder session, set skip to true and say why, and how the owner could split it.
+
+# What makes a good item
+- One builder session can finish it: roughly 50 to 400 lines, all under src/, test/ or docs/, Node 24 built-ins only, no network, no new dependencies.
+- It has an exact, testable contract: a CLI command, an HTTP endpoint or an exported function, with precise inputs, outputs, formats, exit codes. Someone who never talks to you must be able to write acceptance tests from the contract alone, and two different correct implementations must both pass them. Don't specify things that don't matter (wording of help text, styling).
+- If it reads the factory database, say which tables and columns (see kernel/db.ts) and how missing data is handled.
+- The goal says what it is for and who uses it; the rationale says why, in the owner's terms.`;
+}
+
 export const PROPOSAL_SCHEMA = {
   type: 'object',
   properties: {

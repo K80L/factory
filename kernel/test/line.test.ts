@@ -8,7 +8,7 @@ import { buildLine } from '../line.ts';
 import type { BacklogItem } from '../backlog.ts';
 
 const item = (id: string, title: string, source: 'human' | 'factory' = 'human'): BacklogItem => ({
-  id, title, priority: 1, slug: id, file: `${id}.md`, body: '', source, holdout: [`holdout/${id}-x.test.ts`],
+  id, title, priority: 1, slug: id, file: `${id}.md`, body: '', source, examinerChecks: source === 'factory', holdout: [`holdout/${id}-x.test.ts`],
 });
 
 function fixture() {
@@ -116,4 +116,20 @@ test('line: today\'s API-key spend; activity from an earlier run is not shown as
   l = buildLine(db, items, { stopFile });
   assert.equal(l.current?.activity?.what, 'thinking');
   db.close();
+});
+
+test('line: requests queued with npm run add show up next, and their events read plainly', async () => {
+  const { describeEvent } = await import('../line.ts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'line-req-'));
+  const db = new FactoryDb(path.join(dir, 'f.db'));
+  const req = path.join(dir, 'requests');
+  fs.mkdirSync(req);
+  fs.writeFileSync(path.join(req, '2000-1.json'), JSON.stringify({ request: 'r', title: 'Second', goal: 'g', contract: 'c', rationale: 'w', queuedAt: 2000 }));
+  fs.writeFileSync(path.join(req, '1000-1.json'), JSON.stringify({ request: 'r', title: 'First', goal: 'g', contract: 'c', rationale: 'w', queuedAt: 1000 }));
+  fs.writeFileSync(path.join(req, '3000-1.json'), '{ broken');
+  const l = buildLine(db, [], { requestsDir: req, stopFile: path.join(dir, 'STOP') });
+  assert.deepEqual(l.queued, [{ title: 'First', at: 1000 }, { title: 'Second', at: 2000 }]);
+  assert.ok(fs.existsSync(path.join(req, '3000-1.json')), 'reading the queue changes nothing');
+  assert.match(describeEvent('request', { outcome: 'queued', title: 'First' })!.text, /you asked for "First"/);
+  assert.equal(describeEvent('request', { outcome: 'rejected', title: 'First', reason: 'no checks' })!.tone, 'warn');
 });

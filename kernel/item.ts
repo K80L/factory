@@ -26,6 +26,7 @@ export interface ItemDetail {
   id: string;
   title: string;
   source: BacklogItem['source'];
+  requested: boolean; // you asked for it with npm run add; the drafter and examiner wrote it
   status: ItemStatus;
   headline: string; // one sentence: why the item is where it is
   goal: string | null;
@@ -210,6 +211,7 @@ export function buildItem(db: FactoryDb, items: BacklogItem[], id: string, root 
     id: it.id,
     title: it.title,
     source: it.source,
+    requested: it.source === 'human' && it.examinerChecks,
     status,
     headline,
     goal: section(it.body, 'Goal'),

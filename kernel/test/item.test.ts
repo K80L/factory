@@ -11,7 +11,7 @@ import type { BacklogItem } from '../backlog.ts';
 
 const body = '## Goal\n\nMake **it** work.\n\n## Contract\n\n- exact\n\n## Observable effect\nYou see it.\n\n## Why\nBecause.\n';
 const item = (id: string, holdout = true): BacklogItem => ({
-  id, title: `Item ${id}`, priority: 1, slug: id, file: `${id}.md`, body, source: 'factory', holdout: holdout ? [`holdout/${id}-x.test.ts`] : [],
+  id, title: `Item ${id}`, priority: 1, slug: id, file: `${id}.md`, body, source: 'factory', examinerChecks: true, holdout: holdout ? [`holdout/${id}-x.test.ts`] : [],
 });
 
 // A git repo with one file change per commit, for numstat and merge lookups.
@@ -66,6 +66,15 @@ test('item: a stuck item shows each attempt, which failures still count, and how
   assert.deepEqual(x.attempts[0].failingLines, ['gate "holdout" failed:', '✖ case 4']);
   assert.match(buildItem(d, its, '002')!.headline, /^Waiting to be built: next in line\.$/);
   assert.equal(buildItem(d, its, '404'), null);
+});
+
+test('item: an item you requested with npm run add says so', () => {
+  const { db: d } = db();
+  const requested = { ...item('001'), source: 'human' as const, examinerChecks: true };
+  const own = { ...item('002'), source: 'human' as const, examinerChecks: false };
+  assert.equal(buildItem(d, [requested, own], '001')!.requested, true);
+  assert.equal(buildItem(d, [requested, own], '002')!.requested, false);
+  assert.equal(buildItem(d, [item('003')], '003')!.requested, false, 'a factory item is not a request');
 });
 
 test('item: queue position, parked and blocked items', () => {

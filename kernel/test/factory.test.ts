@@ -478,6 +478,132 @@ test('status renders', () => {
 const SELF = { FACTORY_SELF_BACKLOG: '1', FACTORY_MAX_PROPOSALS_PER_DAY: '1' };
 const events = (s: Sandbox, kind: string) => s.db().recentEvents(10_000).reverse().filter((e) => e.kind === kind).map((e) => JSON.parse(e.data));
 
+// npm run add, in a sandbox: the drafter is the fake proposer (FAKE_PROPOSE).
+function addCli(s: Sandbox, args: string[], extraEnv: Record<string, string> = {}) {
+  const r = spawnSync(process.execPath, ['--no-warnings', path.join(s.root, 'kernel/add.ts'), ...args], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    input: '',
+    env: {
+      ...cleanEnv(),
+      FACTORY_AGENT_CMD: path.join(s.base, 'claude'),
+      FACTORY_WORK_DIR: path.join(s.base, 'work'),
+      FAKE_STATE: s.state,
+      FAKE_PROBE_DIR: s.probe,
+      FACTORY_PROJECTS_DIR: path.join(s.base, 'projects'),
+      FACTORY_CACHE_DIR: path.join(s.base, 'cache'),
+      FAKE_PROPOSE: 'good',
+      ...extraEnv,
+    },
+  });
+  return { code: r.status, out: r.stdout + r.stderr };
+}
+const requestFiles = (s: Sandbox, sub = '') => {
+  const d = path.join(s.root, '.factory/requests', sub);
+  return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.json')) : [];
+};
+
+test('npm run add: the draft is queued, the factory writes its checks, commits it and builds it first', () => {
+  const s = sandbox('greet,good');
+  const a = addCli(s, ['greet', 'people', 'by', 'name', '--yes']);
+  assert.equal(a.code, 0, a.out);
+  assert.match(a.out, /Greeter/);
+  assert.match(a.out, /## Contract/);
+  assert.match(a.out, /Queued/);
+  assert.match(a.out, /isn't running/);
+  assert.equal(requestFiles(s).length, 1);
+  const draftPrompt = fs.readFileSync(path.join(s.state, 'propose-prompt-1.txt'), 'utf8');
+  assert.match(draftPrompt, /greet people by name/);
+  assert.ok(events(s, 'agent_result').some((e) => e.role === 'drafter' && e.cost_usd === 0.1), 'drafting session recorded with its cost');
+  assert.ok(events(s, 'request').some((e) => e.outcome === 'queued' && e.title === 'Greeter'));
+  assert.ok(!onMain(s.root, 'backlog/901-greeter.md'), 'nothing is committed before the factory takes it');
+
+  // Requests are taken even with the self-written backlog off (they're yours); weak checks still get strengthened.
+  const r = s.run(['--until-idle'], { FAKE_EXAM: 'weak,good' });
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(requestFiles(s), [], 'request taken off the queue');
+  const item = execFileSync('git', ['show', 'main:backlog/901-greeter.md'], { cwd: s.root, encoding: 'utf8' });
+  assert.match(item, /^source: human$/m);
+  assert.match(item, /^priority: 10$/m);
+  assert.match(item, /^checks: examiner$/m);
+  assert.match(execFileSync('git', ['log', '--format=%s', 'main'], { cwd: s.root, encoding: 'utf8' }), /Backlog 901: Greeter \(requested by you\)/);
+  assert.ok(fs.existsSync(path.join(s.root, 'holdout/901-greeter.test.ts')));
+  const jobs = s.db().jobs();
+  assert.deepEqual(jobs.map((j) => [j.item_id, j.status]), [['901', 'merged'], ['900', 'merged']], 'your request is built before the waiting item');
+  const cals = events(s, 'calibration').filter((c) => c.item === '901');
+  assert.equal(cals.length, 2, 'examiner-written checks are held to the planted-bug bar');
+  assert.ok(events(s, 'request').some((e) => e.outcome === 'examining' && e.id === '901'));
+  assert.equal(s.db().getState('proposal_streak') ?? null, null, "your items don't count toward the proposal halt");
+});
+
+test('npm run add: refusals, and requests the factory drops', () => {
+  const s = sandbox('good', { noItems: true });
+  // The drafter says the factory can't build it: nothing queued.
+  const skip = addCli(s, ['change', 'the', 'kernel', '--yes'], { FAKE_PROPOSE: 'skip' });
+  assert.equal(skip.code, 1, skip.out);
+  assert.match(skip.out, /can't build this/);
+  // A draft that isn't a usable item.
+  const bad = addCli(s, ['something', '--yes'], { FAKE_PROPOSE: 'invalid' });
+  assert.equal(bad.code, 1, bad.out);
+  assert.match(bad.out, /contract too short/);
+  // No terminal to show the draft in, and no --yes.
+  const tty = addCli(s, ['something']);
+  assert.equal(tty.code, 1);
+  assert.match(tty.out, /not a terminal/);
+  assert.equal(addCli(s, []).code, 1);
+  assert.equal(addCli(s, ['--yes']).code, 1, 'no request text');
+  assert.deepEqual(requestFiles(s), []);
+
+  // Queued files the factory can't use go to rejected/, with the reason.
+  const dir = path.join(s.root, '.factory/requests');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '1000-1.json'), '{ not json');
+  fs.writeFileSync(path.join(dir, '1001-1.json'), JSON.stringify({ request: 'r', title: 'Short', goal: 'A goal that is long enough to pass.', contract: 'too short', rationale: 'r', queuedAt: 1 }));
+  const r = s.run(['--until-idle']);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(requestFiles(s), []);
+  assert.deepEqual(requestFiles(s, 'rejected').sort(), ['1000-1.json', '1001-1.json']);
+  const why = JSON.parse(fs.readFileSync(path.join(dir, 'rejected/1001-1.json'), 'utf8'));
+  assert.match(why.rejected, /contract too short/);
+  assert.equal(events(s, 'request').filter((e) => e.outcome === 'rejected').length, 2);
+});
+
+test('npm run add: a usage limit or an error keeps the request; no valid checks drop it; ids are never reused', () => {
+  const s = sandbox('good', { noItems: true });
+  assert.equal(addCli(s, ['greet', 'people', '--yes']).code, 0);
+  // A usage limit: the factory pauses and the request stays queued.
+  const lim = s.run(['--until-idle'], { FAKE_EXAM: 'limit' });
+  assert.equal(lim.code, 0, lim.out);
+  assert.equal(requestFiles(s).length, 1, 'still queued after a usage limit');
+  assert.deepEqual(requestFiles(s, 'rejected'), []);
+
+  // A session that fails: the request stays queued (an outage isn't the request's fault).
+  const db = new FactoryDb(path.join(s.root, '.factory/factory.db'));
+  db.setState('paused_until', 0);
+  db.close();
+  const err = s.run(['--once'], { FAKE_EXAM: 'error' });
+  assert.match(err.out, /stays queued after an error; to cancel it, delete \.factory\/requests\//);
+  assert.equal(requestFiles(s).length, 1, 'still queued after an error');
+  assert.ok(events(s, 'request').some((e) => e.outcome === 'error'));
+  assert.ok(!events(s, 'request').some((e) => e.outcome === 'rejected'), 'an error is not reported as dropped');
+
+  // The examiner can't write checks that fail on main: dropped with that reason.
+  const r = s.run(['--until-idle'], { FAKE_EXAM: 'green' });
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(requestFiles(s), []);
+  const [rej] = requestFiles(s, 'rejected');
+  assert.match(JSON.parse(fs.readFileSync(path.join(s.root, '.factory/requests/rejected', rej), 'utf8')).rejected, /examiner could not produce valid checks/);
+  assert.ok(events(s, 'exam').every((e) => e.request === true), 'exam events of requests are marked');
+  assert.deepEqual([...new Set(events(s, 'request').filter((e) => e.id).map((e) => e.id))], ['001'], 'retries of one request keep its id');
+  assert.ok(!onMain(s.root, 'backlog/001-greeter.md'));
+
+  // The next item doesn't reuse 001, the id the dropped request had.
+  assert.equal(addCli(s, ['greet', 'people', 'again', '--yes']).code, 0);
+  const ok = s.run(['--until-idle'], { FAKE_EXAM: 'good' });
+  assert.equal(ok.code, 0, ok.out);
+  assert.ok(onMain(s.root, 'backlog/002-greeter.md'), `a fresh id: ${execFileSync('git', ['ls-tree', '--name-only', 'main', 'backlog/'], { cwd: s.root, encoding: 'utf8' })}`);
+});
+
 test('self-backlog: proposal, hidden checks, build, calibration, merge', () => {
   const s = sandbox('good,greet');
   const r = s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'good' });

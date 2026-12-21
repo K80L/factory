@@ -43,6 +43,21 @@ The URL can be written as `https://`, `git@host:` or `ssh://`, with or without `
 
 ## Add work
 
+The quick way is to ask for it:
+
+```bash
+npm run add -- "click an item on the line page to see its story"
+```
+
+1. A drafting session turns your request into an item with a Goal, an exact Contract and a Why, the same shape the proposer writes. It costs one short session, and counts toward the daily spend cap.
+2. You read the draft and say yes or no. If the request can't be built by the factory (it needs `kernel/` or other protected files, or it's too big for one session), the drafter says so and suggests a split, and nothing is queued.
+3. Approved drafts wait in `.factory/requests/`. The running factory takes them when its current job finishes: the examiner writes the hidden checks, they must fail on main, and the item is committed (`source: human`, `priority: 10`, `checks: examiner`). It's built before the factory's own items.
+4. Its hidden checks were written by the examiner, so they must catch 70% of planted bugs, as for factory items. Your items don't count toward the proposal halt.
+
+A request the factory can't use moves to `.factory/requests/rejected/` with the reason. `--yes` queues the draft without asking (for scripts).
+
+Or write an item yourself:
+
 1. Write `backlog/NNN-name.md` with front matter (`id`, `title`, optional `priority`, lower runs first) and sections **Goal** and **Contract**. The contract must be exact: commands, flags, output, status codes.
 2. Write the hidden checks in `holdout/NNN-name.test.ts`. They get `FACTORY_SUBJECT` (the builder's worktree) and `FACTORY_KERNEL` (this repo's `kernel/`) as environment variables. An item without hidden checks is never picked up.
 3. Check that the hidden checks can pass: run them against a quick implementation of your own before adding the item.

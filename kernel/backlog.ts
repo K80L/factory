@@ -4,6 +4,7 @@
 //   id: 001
 //   title: Live dashboard
 //   priority: 1          (lower runs first; default 100)
+//   checks: examiner     (optional: the examiner wrote its hidden checks; set by npm run add)
 //   ---
 //   ## Goal ... ## Contract ...
 //
@@ -21,6 +22,8 @@ export interface BacklogItem {
   file: string;
   body: string;
   source: 'human' | 'factory';
+  /** Its hidden checks were written by the examiner (a factory item, or one you requested with npm run add), so they must catch enough planted bugs. */
+  examinerChecks: boolean;
   holdout: string[]; // absolute paths of hidden checks
 }
 
@@ -44,6 +47,7 @@ export function parseItem(file: string, text: string): BacklogItem {
     file,
     body: m[2].trim(),
     source: meta.source === 'factory' ? 'factory' : 'human',
+    examinerChecks: meta.source === 'factory' || meta.checks === 'examiner',
     holdout: [],
   };
 }

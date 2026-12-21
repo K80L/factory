@@ -21,6 +21,12 @@ Removed four cross-item assertions from the hidden checks for 011 and 012 (in th
 Verified that `main` still passes every done item's checks, and that the kept 011 and 013 builds pass their own checks plus all earlier ones.
 Then retried both items (see [003](003-retry-keeps-history.md)); 011 merged.
 
+**Update, 2026-12-19:**
+It happened again, as predicted.
+Items 014 and 017 were stuck on older checks (012's and 016's) that froze exactly what the new items' contracts changed; one assertion was removed from each.
+Item 018 was stuck on a bug in its own checks (a fake repo without `kernel/`, so the engine could never load the database).
+In all three, a kept build had done the item correctly.
+
 **Cost:**
 The examiner prompt still allows this; the next item may write the same kind of check.
 A backlog item to tell the examiner not to pin behavior outside its item was suggested, not yet added.

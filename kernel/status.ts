@@ -56,6 +56,7 @@ function describe(e: EventRow): string {
       const txt = `checks caught ${d.killed}/${d.total} planted bugs (${pct}%)`;
       return pct >= config.minKillRate * 100 ? c.ok(txt) : c.warn(txt);
     }
+    case 'request': return d.outcome === 'queued' ? c.bold(`you asked for "${d.title}" (npm run add)`) : d.outcome === 'examining' ? c.bold(`your request: ${d.id} "${d.title}"`) : d.outcome === 'error' ? c.warn(`your request "${d.title}" hit an error and stays queued: ${d.reason}`) : c.warn(`your request${d.title ? ` "${d.title}"` : ''} was dropped: ${d.reason}`);
     case 'proposal': return d.outcome === 'proposed' ? c.bold(`proposed ${d.id} "${d.title}"`) : c.warn(`proposal ${d.outcome}${d.title ? ` "${d.title}"` : ''}${d.errors ? ': ' + d.errors.join('; ') : d.reason ? ': ' + d.reason : ''}`);
     case 'exam': return `examiner round ${d.round}: ${d.ok ? c.ok(`checks accepted (${d.tests} tests, ${d.fail} failing on main)`) : c.warn(String(d.reason).split('\n')[0].slice(0, 90))}`;
     case 'item_added': return c.ok(`added backlog ${d.id} "${d.title}"`);

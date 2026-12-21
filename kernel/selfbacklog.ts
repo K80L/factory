@@ -25,6 +25,7 @@ import {
 import type { Calibration } from './calibrate.ts';
 import { enginePrompt } from './engine.ts';
 import { scorecard, scorecardText } from './scorecard.ts';
+import { finishRequest, queuedRequests, rejectRequest, setRequestId } from './requests.ts';
 
 export type SessionVerdict = 'ok' | 'billing' | 'limited' | 'error';
 
@@ -90,11 +91,19 @@ export function validateProposal(p: unknown, items: BacklogItem[], self = true):
   return errors;
 }
 
-export function itemMarkdown(id: string, p: Proposal): string {
+/** Requests you add with npm run add are built before the factory's own items (default priority 100). */
+export const REQUEST_PRIORITY = 10;
+
+/**
+ * An item's file. A requested item is yours (source: human) but its checks are the
+ * examiner's (checks: examiner), so they're measured like a factory item's.
+ */
+export function itemMarkdown(id: string, p: Proposal, requested = false): string {
+  const meta = requested ? `source: human\npriority: ${REQUEST_PRIORITY}\nchecks: examiner` : 'source: factory';
   return `---
 id: ${id}
 title: ${p.title.trim()}
-source: factory
+${meta}
 ---
 ## Goal
 
@@ -270,12 +279,55 @@ export async function proposeItem(ctx: Ctx, p: Project = selfProject()): Promise
     return 'rejected';
   }
 
-  const id = nextItemId(items);
+  return (await examineAndAdd(ctx, p, items, proposal, false)).outcome;
+}
+
+/**
+ * The next item id: after every backlog item and every id a proposal or request
+ * has used, also dropped ones, so an id always means one item in the event log.
+ */
+export function freshItemId(db: FactoryDb, p: Project, items: BacklogItem[]): string {
+  let max = Number(nextItemId(items)) - 1;
+  const rows = db.db.prepare("select data from events where kind in ('proposal', 'request')").all() as { data: string }[];
+  for (const r of rows) {
+    try {
+      const d = JSON.parse(r.data);
+      if ((d.project ?? null) === (p.self ? null : p.name) && /^\d+$/.test(String(d.id ?? ''))) max = Math.max(max, Number(d.id));
+    } catch {}
+  }
+  return String(max + 1).padStart(3, '0');
+}
+
+/**
+ * Hidden checks for a new item (examiner, then a red check on main), then the item
+ * is committed. Shared by the proposer's items and the ones you request with npm run add.
+ */
+export async function examineAndAdd(
+  ctx: Ctx,
+  p: Project,
+  items: BacklogItem[],
+  proposal: Proposal,
+  requested: boolean,
+  id = freshItemId(ctx.db, p, items),
+): Promise<{ outcome: ProposeOutcome; id: string; reason?: string }> {
+  const { db } = ctx;
+  const log = (m: string) => ctx.log(p.self ? m : `[${p.name}] ${m}`);
+  const brief = p.self ? undefined : (projectBrief(p) as unknown as ProjectBrief);
   const slug = slugify(proposal.title);
-  const itemText = itemMarkdown(id, proposal);
+  const itemText = itemMarkdown(id, proposal, requested);
   const checksName = `${id}-${slug}.test.ts`;
-  db.event('proposal', { outcome: 'proposed', id, title: proposal.title, rationale: proposal.rationale, ...tag(p) });
-  log(`proposed ${id} "${proposal.title}"; writing hidden checks`);
+  const kind = requested ? 'request' : 'proposal';
+  const dropped = (reason: string, outcome: ProposeOutcome = 'rejected') => {
+    // A request that errors stays queued, and takeRequest records the error.
+    if (requested && outcome === 'error') return { outcome, id, reason };
+    db.event(kind, { outcome: 'rejected', id, title: proposal.title, reason, ...tag(p) });
+    log(`${requested ? 'request' : 'proposal'} ${id} dropped: ${reason}`);
+    return { outcome, id, reason };
+  };
+  db.event(kind, requested
+    ? { outcome: 'examining', id, title: proposal.title, ...tag(p) }
+    : { outcome: 'proposed', id, title: proposal.title, rationale: proposal.rationale, ...tag(p) });
+  log(`${requested ? 'your request' : 'proposed'} ${id} "${proposal.title}"; writing hidden checks`);
 
   db.setState('phase', 'examining');
   let feedback = '';
@@ -293,24 +345,20 @@ export async function proposeItem(ctx: Ctx, p: Project = selfProject()): Promise
       checksName,
       null,
     );
-    if (res.verdict === 'billing' || res.verdict === 'limited' || res.verdict === 'error') return res.verdict;
+    if (res.verdict === 'billing' || res.verdict === 'limited' || res.verdict === 'error') return { outcome: res.verdict, id };
     if (res.verdict === 'nofile') {
       feedback = res.timedOut
         ? `You ran out of time (${Math.round(res.timedOut)} minutes) before writing .exam/${checksName}. Write a first, smaller version of the file early (under 400 lines), run it, then improve it. Don't set up databases or other services.`
         : `You did not write the checks to .exam/${checksName}.`;
-      db.event('exam', { id, round, ok: false, reason: res.timedOut ? `examiner ran out of time (${Math.round(res.timedOut)} min)` : 'no file written', ...tag(p) });
+      db.event('exam', { id, round, ok: false, reason: res.timedOut ? `examiner ran out of time (${Math.round(res.timedOut)} min)` : 'no file written', ...(requested ? { request: true } : {}), ...tag(p) });
       continue;
     }
     const v = await redCheck(p, res.content!, checksName);
-    db.event('exam', { id, round, ok: v.ok, tests: v.tests, fail: v.fail, reason: v.reason.slice(0, 500), ...tag(p) });
+    db.event('exam', { id, round, ok: v.ok, tests: v.tests, fail: v.fail, reason: v.reason.slice(0, 500), ...(requested ? { request: true } : {}), ...tag(p) });
     if (v.ok) accepted = res.content;
     else feedback = v.reason;
   }
-  if (!accepted) {
-    db.event('proposal', { outcome: 'rejected', id, title: proposal.title, reason: 'examiner could not produce valid checks', ...tag(p) });
-    log(`proposal ${id} dropped: no valid hidden checks`);
-    return 'rejected';
-  }
+  if (!accepted) return dropped('examiner could not produce valid checks');
 
   fs.mkdirSync(p.holdoutDir, { recursive: true });
   fs.writeFileSync(path.join(p.holdoutDir, checksName), accepted);
@@ -318,22 +366,67 @@ export async function proposeItem(ctx: Ctx, p: Project = selfProject()): Promise
     const rel = `backlog/${id}-${slug}.md`;
     fs.writeFileSync(path.join(config.root, rel), itemText);
     try {
-      await commitFileOnMain(config.root, rel, `Backlog ${id}: ${proposal.title} (proposed by the factory)\n\nCo-Authored-By: Claude <noreply@anthropic.com>`);
+      await commitFileOnMain(config.root, rel, `Backlog ${id}: ${proposal.title} (${requested ? 'requested by you' : 'proposed by the factory'})\n\nCo-Authored-By: Claude <noreply@anthropic.com>`);
     } catch (e) {
       fs.rmSync(path.join(config.root, rel), { force: true });
       fs.rmSync(path.join(p.holdoutDir, checksName), { force: true });
-      db.event('proposal', { outcome: 'rejected', id, reason: `could not commit: ${(e as Error).message}` });
-      log(`proposal ${id} dropped: ${(e as Error).message}`);
-      return 'error';
+      return dropped(`could not commit: ${(e as Error).message}`, 'error');
     }
   } else {
     // Other projects' backlogs live outside their repo (see project.ts).
     fs.mkdirSync(p.backlogDir, { recursive: true });
     fs.writeFileSync(path.join(p.backlogDir, `${id}-${slug}.md`), itemText);
   }
-  db.event('item_added', { id, title: proposal.title, source: 'factory', ...tag(p) });
+  db.event('item_added', { id, title: proposal.title, source: requested ? 'human' : 'factory', ...(requested ? { requested: true } : {}), ...tag(p) });
   log(`added backlog ${id} "${proposal.title}"`);
-  return 'accepted';
+  return { outcome: 'accepted', id };
+}
+
+/**
+ * The oldest request queued with npm run add: hidden checks, then the item.
+ * Returns null when nothing is queued. A request that can't become an item
+ * moves to requests/rejected/ with the reason; one stopped by billing, a usage
+ * limit or an error stays queued for the next try.
+ */
+export async function takeRequest(ctx: Ctx): Promise<ProposeOutcome | null> {
+  const next = queuedRequests()[0];
+  if (!next) return null;
+  if (!next.req) {
+    ctx.db.event('request', { outcome: 'rejected', reason: `${path.basename(next.file)} is not a valid request file` });
+    ctx.log(`request ${path.basename(next.file)} dropped: not a valid request file`);
+    rejectRequest(next.file, 'not a valid request file');
+    return 'rejected';
+  }
+  const p = selfProject();
+  const items = loadBacklog(p.backlogDir, p.holdoutDir);
+  const proposal: Proposal = { skip: false, title: next.req.title, goal: next.req.goal, contract: next.req.contract, rationale: next.req.rationale };
+  const errors = validateProposal(proposal, items, true);
+  if (errors.length) {
+    ctx.db.event('request', { outcome: 'rejected', title: proposal.title, reason: errors.join('; ') });
+    ctx.log(`request "${proposal.title}" dropped: ${errors.join('; ')}`);
+    rejectRequest(next.file, errors.join('; '));
+    return 'rejected';
+  }
+  // A retried request keeps the id it was given, unless an item took it meanwhile.
+  const id = next.req.id && /^\d+$/.test(next.req.id) && !items.some((i) => i.id === next.req!.id) ? next.req.id : freshItemId(ctx.db, p, items);
+  try {
+    setRequestId(next.file, id);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; // deleted (cancelled) while the factory was reading it
+    // Anything else (a full disk, no permission) is an error, so the loop backs off and stops.
+    ctx.db.event('request', { outcome: 'error', id, title: proposal.title, reason: `can't update ${path.basename(next.file)}: ${(e as Error).message}` });
+    ctx.log(`your request "${proposal.title}" can't be updated: ${(e as Error).message}`);
+    return 'error';
+  }
+  const r = await examineAndAdd(ctx, p, items, proposal, true, id);
+  if (r.outcome === 'accepted') finishRequest(next.file);
+  else if (r.outcome === 'rejected') rejectRequest(next.file, r.reason ?? 'rejected');
+  else if (r.outcome === 'error') {
+    ctx.db.event('request', { outcome: 'error', id: r.id, title: proposal.title, reason: r.reason ?? 'a session ended with an error' });
+    ctx.log(`your request "${proposal.title}" stays queued after an error${r.reason ? ` (${r.reason})` : ''}; to cancel it, delete ${path.relative(config.root, next.file)}`);
+  }
+  // An error, billing or a usage limit leaves it queued: the factory retries, pauses or stops.
+  return r.outcome;
 }
 
 /**

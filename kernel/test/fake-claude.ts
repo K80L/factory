@@ -26,9 +26,9 @@ if (process.argv[2] === 'auth' && process.argv[3] === 'status') {
   process.exit(0);
 }
 
-// Role from the session name the kernel passes: proposer, examiner (exam/strengthen) or builder.
+// Role from the session name the kernel passes: proposer (or the npm run add drafter, which answers the same way), examiner (exam/strengthen) or builder.
 const name = process.argv[process.argv.indexOf('--name') + 1] ?? '';
-const role = name.includes('proposer') ? 'propose' : / (exam|strengthen) /.test(name) ? 'exam' : 'build';
+const role = name.includes('proposer') || name.includes('drafter') ? 'propose' : / (exam|strengthen) /.test(name) ? 'exam' : 'build';
 const envFor = { build: 'FAKE_SCENARIOS', propose: 'FAKE_PROPOSE', exam: 'FAKE_EXAM' }[role];
 
 const counterFile = path.join(state, 'calls');
@@ -129,6 +129,15 @@ test('a', () => {}); test('b', () => {}); test('c', () => {});
 `;
   if (scenario === 'slow') {
     await new Promise((r) => setTimeout(r, 8000)); // outlasts a tiny examiner timeout
+  }
+  if (scenario === 'limit') {
+    rateLimit({ status: 'rejected' });
+    result("You've hit your usage limit · resets 3pm", true);
+    process.exit(0);
+  }
+  if (scenario === 'error') {
+    result('the session failed', true);
+    process.exit(0);
   }
   const body = { good: strong, weak, green, none: '' }[scenario] ?? strong;
   if (outPath && scenario !== 'none') write(outPath, body);
