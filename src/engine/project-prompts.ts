@@ -29,6 +29,27 @@ function environment(p: ProjectBrief): string {
 - Network: ${p.network ? `package registries only (${(p.registries ?? []).join(', ')}); nothing else is reachable` : 'none'}`;
 }
 
+const UNAVAILABLE_RULES: { keywords: string[]; lead: string }[] = [
+  { keywords: ['prisma', 'postgres', 'mysql', 'mongodb', 'redis', 'sqlite server'], lead: '- No database is running' },
+  { keywords: ['@google/genai', 'openai', 'anthropic', 'stripe'], lead: '- External APIs are not reachable' },
+  { keywords: ['playwright', 'puppeteer', 'cypress', 'selenium'], lead: '- No browser is available' },
+];
+
+export function unavailableServices(p: { stack: string; network: boolean }): string[] {
+  const stack = String(p.stack ?? '').toLowerCase();
+  const lines: string[] = [];
+  for (const rule of UNAVAILABLE_RULES) {
+    const hits = rule.keywords.filter((k) => stack.includes(k));
+    if (hits.length) lines.push(`${rule.lead} (${hits.join(', ')}). Fake it the way the project's existing tests do, and never start or call it.`);
+  }
+  return lines;
+}
+
+function servicesSection(p: ProjectBrief): string {
+  const lines = unavailableServices(p);
+  return lines.length ? `\n# Services you do not have\n${lines.join('\n')}\n` : '';
+}
+
 export function projectBuilderPrompt(p: ProjectBrief, item: { id: string; title: string; body: string }, previousFailure?: string): string {
   const digest = failureDigest(previousFailure);
   const retry = previousFailure
@@ -51,7 +72,7 @@ ${item.body}
 
 # Environment
 ${environment(p)}
-
+${servicesSection(p)}
 # Rules
 - You are in a git worktree of ${p.name}'s repository. Start by reading its README and any CLAUDE.md or AGENTS.md, then the code around what you'll change. Follow the project's existing conventions, structure and style.
 ${process.env.FACTORY_ROOT ? `- Run \`node ${process.env.FACTORY_ROOT}/src/repo-map.ts .\` first to get a map of the repository, and carry on without it if the command fails.\n` : ''}- Never change ${p.protected.join(', ')}. A change there makes the job fail automatically.${p.appendOnly?.length ? ` Under ${p.appendOnly.join(', ')} you may add new files (for example a new migration) but never edit or delete existing ones.` : ''}${p.writable ? ` Change files only under ${p.writable.join(', ')}.` : ''}
