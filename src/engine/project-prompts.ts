@@ -5,6 +5,8 @@ import type { ItemSummary } from './prompts.ts';
 import { CLAUSE_MESSAGE_RULE } from './prompts.ts';
 import { failureDigest } from './failure-digest.ts';
 import { regressionDigest } from './regression-digest.ts';
+import { recipesSection } from './testing-recipes.ts';
+export { testingRecipes } from './testing-recipes.ts';
 
 export interface ProjectBrief {
   name: string;
@@ -151,7 +153,7 @@ ${aboutProject(p)}
 ${itemText}
 
 ${projectCheckRules(p)}
-${CLAUSE_MESSAGE_RULE}
+${CLAUSE_MESSAGE_RULE}${recipesSection(p)}
 
 # Deliverable
 Write the checks to \`${outPath}\` (one file, at most about 500 lines). You are in a checkout of the project's main branch, with dependencies installed; read the code so your checks call it the way it really works. Write a first version early, run it, then refine: a session that runs out of time before writing the file produces nothing.
@@ -176,7 +178,7 @@ Some of these may change behavior the contract leaves open; leave those alone. F
 
 The implementation they were measured on is at ${subject} (read it; don't change it). It passes the current checks.
 
-${projectCheckRules(p)}
+${projectCheckRules(p)}${recipesSection(p)}
 
 # Deliverable
 Write the complete, improved checks to \`${outPath}\` (one file, replacing the current ones).
