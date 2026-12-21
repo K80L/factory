@@ -27,9 +27,12 @@ Items 014 and 017 were stuck on older checks (012's and 016's) that froze exactl
 Item 018 was stuck on a bug in its own checks (a fake repo without `kernel/`, so the engine could never load the database).
 In all three, a kept build had done the item correctly.
 
+**Update, 2026-12-21:**
+The whole hidden-check set was swept to this rule, and the kernel now tells every examiner and proposer (see [006](006-kernel-rules-on-every-prompt.md)).
+
 **Cost:**
-The examiner prompt still allows this; the next item may write the same kind of check.
-A backlog item to tell the examiner not to pin behavior outside its item was suggested, not yet added.
+Until 2026-12-21 the examiner prompt still allowed this, and the next item could write the same kind of check.
+(Since 2026-12-21 the kernel tells every examiner this; see [006](006-kernel-rules-on-every-prompt.md).)
 
 **Lesson:**
 A regression suite made from per-item acceptance tests only works if each test is scoped to its own item.

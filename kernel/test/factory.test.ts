@@ -514,6 +514,7 @@ test('npm run add: the draft is queued, the factory writes its checks, commits i
   assert.equal(requestFiles(s).length, 1);
   const draftPrompt = fs.readFileSync(path.join(s.state, 'propose-prompt-1.txt'), 'utf8');
   assert.match(draftPrompt, /greet people by name/);
+  assert.match(draftPrompt, /# Kernel rule: a contract promises only its own behavior/, 'the drafter gets the contract rule');
   assert.ok(events(s, 'agent_result').some((e) => e.role === 'drafter' && e.cost_usd === 0.1), 'drafting session recorded with its cost');
   assert.ok(events(s, 'request').some((e) => e.outcome === 'queued' && e.title === 'Greeter'));
   assert.ok(!onMain(s.root, 'backlog/901-greeter.md'), 'nothing is committed before the factory takes it');
@@ -620,6 +621,9 @@ test('self-backlog: proposal, hidden checks, build, calibration, merge', () => {
   assert.ok(cal && cal.score >= 0.7, `calibration score ${cal?.score}`);
   const buildPrompt = fs.readFileSync(path.join(s.state, 'build-prompt-2.txt'), 'utf8');
   assert.match(buildPrompt, /Greeter/);
+  assert.ok(!buildPrompt.includes('# Kernel rule:'), 'builders get no kernel scope rule');
+  assert.match(fs.readFileSync(path.join(s.state, 'exam-prompt-1.txt'), 'utf8'), /# Kernel rule: each item's checks test only that item/, 'built-in examiner prompt gets the rule too');
+  assert.match(fs.readFileSync(path.join(s.state, 'propose-prompt-1.txt'), 'utf8'), /# Kernel rule: a contract promises only its own behavior/);
   assert.ok(!buildPrompt.includes('one-letter name'), 'builder never sees the hidden checks');
   const examArgs: string[] = JSON.parse(fs.readFileSync(path.join(s.state, 'args-3.json'), 'utf8'));
   const examSettings = JSON.parse(examArgs[examArgs.indexOf('--settings') + 1]);
@@ -640,6 +644,7 @@ test('self-backlog: weak checks get one strengthening round, then merge', () => 
   const strengthenPrompt = fs.readFileSync(path.join(s.state, 'exam-prompt-2.txt'), 'utf8');
   assert.match(strengthenPrompt, /did NOT catch/);
   assert.match(strengthenPrompt, /src\/greet\.ts:\d+/);
+  assert.match(strengthenPrompt, /# Kernel rule: each item's checks test only that item/, 'strengtheners get the rule');
   assert.match(fs.readFileSync(path.join(s.root, 'holdout/001-greeter.test.ts'), 'utf8'), /one-letter name/, 'stronger checks kept');
 });
 
@@ -719,6 +724,20 @@ test('engine: src/engine writes the builder prompt, run jailed from main', () =>
   assert.equal(e.source, 'engine');
   assert.equal(e.op, 'builder');
   assert.ok(db.getState('engine_good'), 'a merge marks the engine good');
+});
+
+test("kernel rules: examiner and proposer prompts end with the kernel's scope rules, whoever wrote them", () => {
+  // From the engine: the kernel adds its rule after the engine's prompt.
+  const s = sandbox('good', { noItems: true, engine: MARK_ENGINE });
+  s.run(['--once'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'good' });
+  const proposer = fs.readFileSync(path.join(s.state, 'propose-prompt-1.txt'), 'utf8');
+  const examiner = fs.readFileSync(path.join(s.state, 'exam-prompt-1.txt'), 'utf8');
+  assert.match(proposer, /^ENGINE-MARK proposer/);
+  assert.match(proposer, /\n\n# Kernel rule: a contract promises only its own behavior\n/);
+  assert.match(examiner, /^ENGINE-MARK examiner/);
+  assert.match(examiner, /\n\n# Kernel rule: each item's checks test only that item\n/);
+  assert.ok(examiner.trimEnd().endsWith("Don't write an assertion that no clause of this contract justifies."), 'the rule comes last');
+  assert.ok(!proposer.includes('checks test only that item'), 'each op gets its own rule');
 });
 
 test('engine: a crashing engine falls back to the built-in prompt', () => {
@@ -869,6 +888,7 @@ test('projects: proposals take turns between the factory and other projects', ()
   const proposerPrompt = fs.readFileSync(path.join(s.state, 'propose-prompt-2.txt'), 'utf8');
   assert.match(proposerPrompt, /planner for "side"/);
   assert.match(proposerPrompt, /Build small useful commands/);
+  assert.match(proposerPrompt, /# Kernel rule: a contract promises only its own behavior/, "another project's proposer gets the rule");
 });
 
 test('projects: a paused project gets no work', () => {
@@ -970,6 +990,7 @@ test('projects: an examiner that runs out of time gets another round, not a fact
   const retry = fs.readFileSync(path.join(s.state, 'exam-prompt-2.txt'), 'utf8');
   assert.match(retry, /ran out of time/);
   assert.match(retry, /dependencies installed/);
+  assert.match(retry, /# Kernel rule: each item's checks test only that item/, "another project's examiner gets the rule");
 });
 
 // ── Several machines: sync through origin ───────────────────────────────────

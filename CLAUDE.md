@@ -11,7 +11,7 @@ A software factory that builds and improves itself. An orchestrator (`kernel/`) 
 | `private/` | humans and kernel | a separate private git repo: `holdout/` (hidden checks per item) and `projects/` (other projects). Not in this repo; builders can't read it. **Protected.** |
 | `holdout/` | humans only | where hidden checks live when there's no `private/`. Not in git. **Protected.** |
 | `CLAUDE.md`, `package.json`, `.gitignore`, `.claude/` | humans only | **Protected.** |
-| `ARCHITECTURE.md` | humans only | how the factory works, for a new reader. **Protected.** |
+| `ARCHITECTURE.md`, `slides/` | humans only | how the factory works, for a new reader, as text and as a slideshow. **Protected.** |
 | `decisions/` | humans only | decision log: problems we hit building the factory, and what we decided. **Protected.** |
 | `src/` | factory | everything the factory builds |
 | `test/` | factory | tests for `src/` |
@@ -31,9 +31,10 @@ The factory also works on other git repositories, registered with `npm run proje
 
 - Protocol (see `kernel/engine.ts`): `node src/engine/main.ts` reads one JSON request on stdin and prints `{ "prompt": "..." }`. Requests: `builder` (item, attempt, previousFailure), `proposer` (charter, items, snapshotDb), `examiner` (itemText, outPath, feedback), `strengthen` (itemText, currentChecks, survivors, subject, outPath, score). Requests for another project also carry `project` (name, about, stack, setup, test, protected, writable, network, registries). The engine answers those from `src/engine/project-prompts.ts`.
 - It runs from the committed `src/` on main, in the jail: no network, no file writes, 60 s limit. `FACTORY_ROOT` is the repo (read-only) and `FACTORY_DB` is a database snapshot.
-- Rules the kernel enforces: a builder prompt must contain the item id; a prompt for another project must contain its name; an examiner or strengthen prompt must contain `outPath`; 200 to 200,000 characters.
+- Rules the kernel enforces: a builder prompt must contain the item id; a prompt for another project must contain its name; an examiner or strengthen prompt must contain `outPath`; 200 to 200,000 characters (the engine's part, before the kernel adds its rule).
 - If the engine fails, the kernel uses its built-in prompts (`kernel/prompts.ts`) for that call. A job that changes `src/engine/` must pass the `engine` gate (the new engine answers sample requests). If three builds in a row fail with a new engine version, the kernel goes back to the last engine that produced a merge, and those failures don't count.
 - The kernel, gates, billing guard, sandbox and hidden checks stay human-owned. The engine can change what agents are told, never what is checked.
+- The kernel adds its own rule after every examiner, strengthen and proposer prompt, whoever wrote the rest (`kernelRuleFor` in `kernel/prompts.ts`): checks test only their own item and never compare whole prompts; contracts promise only their own behavior. The engine can't drop or change it.
 
 ## Conventions for code in src/
 

@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The factory, explained simply</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  /* Same control-room palette as the factory line page: grey when normal,
+     blue for work in motion, amber and red only for trouble. */
+  :root {
+    --floor: #d5d7d9; --panel: #eceded; --well: #dfe1e3; --ink: #1f2328; --steel: #5f666e; --pipe: #a9aeb4;
+    --flow: #1f5fa8; --flow-bg: #dbe6f4; --caution: #a87300; --caution-bg: #f3e2b3; --alarm: #b81d2f; --alarm-bg: #f3c9cd; --ok: #2f6b3a; --ok-bg: #d6e8d3;
+    --din: "DIN Alternate", "DIN Next", "D-DIN", Bahnschrift, "Barlow Semi Condensed", system-ui, sans-serif;
+    --body: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --floor: #1e2124; --panel: #2a2e32; --well: #33383d; --ink: #e8eaec; --steel: #a2a9b0; --pipe: #4f565d;
+      --flow: #7fb0ee; --flow-bg: #1f3350; --caution: #f0b429; --caution-bg: #4a3b12; --alarm: #ff7b7b; --alarm-bg: #4d2226; --ok: #8fd19a; --ok-bg: #1f3a24;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--floor); color: var(--ink); font: 20px/1.45 var(--body); }
+  .deck { height: 100%; display: grid; grid-template-rows: 1fr auto; }
+  .stage { position: relative; overflow: hidden; }
+  section.slide { position: absolute; inset: 0; display: none; padding: 4.5vh 6vw 2vh; overflow-y: auto; }
+  section.slide.on { display: grid; grid-template-rows: auto auto auto; align-content: start; gap: 2.2vh; }
+  .kicker { font: 600 17px/1 var(--din); color: var(--flow); }
+  h1, h2 { font-family: var(--din); font-weight: 600; margin: 0; line-height: 1.08; }
+  h1 { font-size: clamp(40px, 6.4vw, 84px); }
+  h2 { font-size: clamp(28px, 3.6vw, 48px); }
+  .lede { margin: 0; max-width: 62ch; font-size: clamp(18px, 1.55vw, 23px); }
+  .lede b { font-weight: 650; }
+  .art { min-height: 0; display: flex; align-items: center; justify-content: center; }
+  .art svg { width: 100%; height: auto; max-height: 64vh; display: block; }
+  .two { display: grid; grid-template-columns: 1.15fr 1fr; gap: 3vw; align-items: center; min-height: 0; }
+  @media (max-width: 900px) { .two { grid-template-columns: 1fr; } }
+  ul.points { margin: 0; padding: 0; list-style: none; display: grid; gap: 1.1vh; }
+  ul.points li { padding: 10px 14px; background: var(--panel); border: 1px solid var(--pipe); border-left: 6px solid var(--steel); border-radius: 3px; }
+  ul.points li b { font-family: var(--din); font-weight: 600; }
+  ul.points li.flow { border-left-color: var(--flow); } ul.points li.warn { border-left-color: var(--caution); } ul.points li.bad { border-left-color: var(--alarm); } ul.points li.ok { border-left-color: var(--ok); }
+  code { font: 0.85em ui-monospace, Menlo, monospace; background: var(--well); padding: 1px 5px; border-radius: 3px; }
+  table.t { border-collapse: collapse; width: 100%; font-size: clamp(15px, 1.25vw, 19px); }
+  table.t th { text-align: left; font: 600 0.9em var(--din); color: var(--steel); border-bottom: 2px solid var(--steel); padding: 6px 12px 6px 0; }
+  table.t td { border-bottom: 1px solid var(--pipe); padding: 8px 12px 8px 0; vertical-align: top; }
+  table.t td:first-child { font-family: var(--din); font-weight: 600; white-space: nowrap; }
+
+  /* diagram vocabulary */
+  svg text { font-family: var(--body); fill: var(--ink); }
+  svg .h { font: 600 22px var(--din); }
+  svg .s { font-size: 15px; fill: var(--steel); }
+  svg .m { font-size: 17px; }
+  svg .c { text-anchor: middle; }
+  svg .box { fill: var(--panel); stroke: var(--steel); stroke-width: 2; }
+  svg .ai { fill: var(--flow-bg); stroke: var(--flow); stroke-width: 2.5; }
+  svg .code { fill: var(--panel); stroke: var(--ink); stroke-width: 2; stroke-dasharray: 7 4; }
+  svg .warnbox { fill: var(--caution-bg); stroke: var(--caution); stroke-width: 2; }
+  svg .badbox { fill: var(--alarm-bg); stroke: var(--alarm); stroke-width: 2; }
+  svg .okbox { fill: var(--ok-bg); stroke: var(--ok); stroke-width: 2; }
+  svg .well { fill: var(--well); stroke: var(--pipe); stroke-width: 1.5; }
+  svg .wire { stroke: var(--steel); stroke-width: 2.5; fill: none; marker-end: url(#arrow); }
+  svg .wire.flow { stroke: var(--flow); marker-end: url(#arrowFlow); }
+  svg .wire.bad { stroke: var(--alarm); marker-end: url(#arrowBad); stroke-dasharray: 7 5; }
+  svg .wire.dim { stroke: var(--pipe); marker-end: url(#arrowDim); stroke-dasharray: 4 5; }
+  svg .lock { fill: none; stroke: var(--ink); stroke-width: 2.5; }
+  svg .tagt { font: 600 15px var(--din); }
+
+  footer { display: flex; align-items: center; gap: 16px; padding: 10px 6vw 14px; color: var(--steel); font-size: 15px; }
+  footer button { font: 600 15px var(--din); color: var(--ink); background: var(--panel); border: 1px solid var(--pipe); border-radius: 3px; padding: 7px 14px; cursor: pointer; }
+  footer button:disabled { opacity: .4; cursor: default; }
+  .bar { flex: 1; height: 6px; background: var(--well); border: 1px solid var(--pipe); position: relative; }
+  .bar i { position: absolute; inset: 0 auto 0 0; background: var(--flow); }
+  #count { font-family: var(--din); font-variant-numeric: tabular-nums; min-width: 4.5em; text-align: right; }
+  :focus-visible { outline: 3px solid var(--flow); outline-offset: 2px; }
+  @media (prefers-reduced-motion: no-preference) {
+    section.slide.on .art, section.slide.on .two { animation: rise .35s ease-out; }
+    @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5f666e"/></marker>
+    <marker id="arrowFlow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1f5fa8"/></marker>
+    <marker id="arrowBad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#b81d2f"/></marker>
+    <marker id="arrowDim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#a9aeb4"/></marker>
+  </defs>
+</svg>
+<div class="deck">
+<main class="stage" id="stage" aria-live="polite">
+
+<!-- 1 -->
+<section class="slide" aria-label="Title">
+  <div class="kicker">The factory, explained simply</div>
+  <h1>A machine that writes software,<br>and checks its own homework honestly</h1>
+  <div class="two">
+    <p class="lede">You give it a to-do list. It picks the next thing, has an AI write the code, tests the code with tests the AI never saw, and only keeps it if it passes. <b>Nobody approves each change.</b> That's the whole idea; the rest of these slides is how it stays honest.</p>
+    <div class="art"><svg viewBox="0 0 520 300" role="img" aria-label="A to-do list goes into the factory and working code comes out">
+      <rect class="box" x="10" y="80" width="130" height="150" rx="6"/>
+      <text class="h c" x="75" y="112">To-do</text>
+      <line x1="34" y1="140" x2="116" y2="140" stroke="var(--pipe)" stroke-width="6"/>
+      <line x1="34" y1="166" x2="104" y2="166" stroke="var(--pipe)" stroke-width="6"/>
+      <line x1="34" y1="192" x2="110" y2="192" stroke="var(--pipe)" stroke-width="6"/>
+      <path class="wire flow" d="M146 155 H196"/>
+      <rect class="ai" x="200" y="60" width="140" height="190" rx="8"/>
+      <rect x="220" y="40" width="22" height="30" fill="var(--steel)"/><rect x="282" y="28" width="22" height="42" fill="var(--steel)"/>
+      <text class="h c" x="270" y="150">Factory</text>
+      <text class="s c" x="270" y="176">build, test, keep</text>
+      <path class="wire flow" d="M346 155 H396"/>
+      <rect class="okbox" x="400" y="95" width="110" height="120" rx="6"/>
+      <text class="h c" x="455" y="145">Code</text>
+      <text class="s c" x="455" y="170">that passed</text>
+    </svg></div>
+  </div>
+</section>
+
+<!-- 2 -->
+<section class="slide" aria-label="The school analogy">
+  <div class="kicker">The one picture to keep in your head</div>
+  <h2>It works like a school with a secret exam</h2>
+  <div class="two">
+    <ul class="points">
+      <li class="flow"><b>A teacher writes the assignment.</b> "Build a command that greets people by name."</li>
+      <li class="flow"><b>Another teacher writes a secret exam</b> for that assignment, and locks it away.</li>
+      <li class="flow"><b>A student does the homework</b> without ever seeing the exam.</li>
+      <li class="ok"><b>The school grades it</b> with the secret exam. Pass: it goes in the book. Fail: try again.</li>
+      <li class="warn"><b>The principal tests the exam itself</b> by slipping in wrong answers. If the exam doesn't notice them, the exam is too easy.</li>
+    </ul>
+    <div class="art"><svg viewBox="0 0 460 420" role="img" aria-label="Teacher writes assignment, examiner writes secret exam, student does homework, school grades it">
+      <rect class="ai" x="20" y="20" width="190" height="80" rx="8"/><text class="h c" x="115" y="55">Teacher</text><text class="s c" x="115" y="80">= Proposer</text>
+      <rect class="ai" x="250" y="20" width="190" height="80" rx="8"/><text class="h c" x="345" y="55">Exam writer</text><text class="s c" x="345" y="80">= Examiner</text>
+      <rect class="ai" x="20" y="170" width="190" height="80" rx="8"/><text class="h c" x="115" y="205">Student</text><text class="s c" x="115" y="230">= Builder</text>
+      <rect class="code" x="250" y="170" width="190" height="80" rx="8"/><text class="h c" x="345" y="205">School office</text><text class="s c" x="345" y="230">= Kernel (plain code)</text>
+      <rect class="okbox" x="135" y="320" width="190" height="80" rx="8"/><text class="h c" x="230" y="355">The book</text><text class="s c" x="230" y="380">= main branch</text>
+      <path class="wire flow" d="M115 100 V166"/><text class="s" x="30" y="140">assignment</text>
+      <path class="wire" d="M345 100 V166"/><text class="s" x="352" y="140">secret exam</text>
+      <path class="wire flow" d="M210 210 H246"/>
+      <path class="wire" d="M345 250 Q345 300 300 318"/><text class="s" x="352" y="292">passed</text>
+      <path class="wire dim" d="M300 104 Q230 130 200 166"/><text class="s" x="214" y="160" fill="var(--alarm)">✗ never shown</text>
+    </svg></div>
+  </div>
+</section>
+
+<!-- 3 -->
+<section class="slide" aria-label="Two kinds of parts">
+  <div class="kicker">The parts</div>
+  <h2>Two kinds of parts: thinkers and rules</h2>
+  <p class="lede">The <b style="color:var(--flow)">thinkers</b> are AI sessions: each one is a fresh Claude Code conversation with one job, then it ends. The <b>rules</b> are plain code that never guesses: it starts the thinkers, runs the tests, and decides.</p>
+  <div class="art"><svg viewBox="0 0 960 330" role="img" aria-label="Thinkers: proposer, examiner, builder. Rules: the kernel and its gates.">
+    <rect class="well" x="10" y="10" width="560" height="310" rx="10"/>
+    <text class="h" x="32" y="46">Thinkers (AI sessions)</text>
+    <rect class="ai" x="32" y="70" width="160" height="96" rx="8"/><text class="h c" x="112" y="106">Proposer</text><text class="s c" x="112" y="132">writes the next</text><text class="s c" x="112" y="150">to-do item</text>
+    <rect class="ai" x="210" y="70" width="160" height="96" rx="8"/><text class="h c" x="290" y="106">Examiner</text><text class="s c" x="290" y="132">writes the secret</text><text class="s c" x="290" y="150">tests</text>
+    <rect class="ai" x="388" y="70" width="160" height="96" rx="8"/><text class="h c" x="468" y="106">Builder</text><text class="s c" x="468" y="132">writes the</text><text class="s c" x="468" y="150">code</text>
+    <rect class="ai" x="32" y="190" width="160" height="96" rx="8"/><text class="h c" x="112" y="226">Drafter</text><text class="s c" x="112" y="252">turns your words</text><text class="s c" x="112" y="270">into an item</text>
+    <rect class="ai" x="210" y="190" width="160" height="96" rx="8"/><text class="h c" x="290" y="226">Survey</text><text class="s c" x="290" y="252">first look at a</text><text class="s c" x="290" y="270">new project</text>
+    <text class="s" x="390" y="232">Each one is a separate</text><text class="s" x="390" y="252">session, so nobody</text><text class="s" x="390" y="272">grades their own work.</text>
+    <rect class="code" x="610" y="10" width="340" height="310" rx="10"/>
+    <text class="h" x="632" y="46">Rules (the kernel)</text>
+    <text class="m" x="632" y="86">• picks the next item</text>
+    <text class="m" x="632" y="116">• starts each thinker</text>
+    <text class="m" x="632" y="146">• runs the gates (the tests)</text>
+    <text class="m" x="632" y="176">• plants fake bugs</text>
+    <text class="m" x="632" y="206">• merges what passed</text>
+    <text class="m" x="632" y="236">• watches money and usage</text>
+    <text class="s" x="632" y="282">No AI inside: it can't be talked</text><text class="s" x="632" y="302">into anything.</text>
+  </svg></div>
+</section>
+
+<!-- 4 -->
+<section class="slide" aria-label="Who may change what">
+  <div class="kicker">The most important rule</div>
+  <h2>The student can't change the grading rules</h2>
+  <p class="lede">The factory improves <b>itself</b>, so it must not be able to make its own tests easier. The folders are split: the kernel and the tests are locked; the factory may only change its own code.</p>
+  <div class="art"><svg viewBox="0 0 960 330" role="img" aria-label="Locked: kernel, backlog, hidden checks. Factory may change: src, test, docs, including the engine.">
+    <rect class="code" x="20" y="20" width="440" height="290" rx="10"/>
+    <path class="lock" d="M48 62 v-12 a14 14 0 0 1 28 0 v12"/><rect x="42" y="62" width="40" height="30" rx="4" fill="var(--ink)"/>
+    <text class="h" x="98" y="84">Locked: only people change these</text>
+    <text class="m" x="48" y="134"><tspan font-weight="700">kernel/</tspan>  the rules: loop, gates, sandbox</text>
+    <text class="m" x="48" y="170"><tspan font-weight="700">private/holdout/</tspan>  the secret tests</text>
+    <text class="m" x="48" y="206"><tspan font-weight="700">backlog/</tspan>  the to-do items</text>
+    <text class="m" x="48" y="242"><tspan font-weight="700">CLAUDE.md, package.json</tspan>  settings</text>
+    <text class="s" x="48" y="286">A change here by the factory = automatic fail.</text>
+    <rect class="ai" x="500" y="20" width="440" height="290" rx="10"/>
+    <text class="h" x="528" y="64">The factory may change these</text>
+    <text class="m" x="528" y="114"><tspan font-weight="700">src/</tspan>  everything it builds</text>
+    <text class="m" x="528" y="150"><tspan font-weight="700">src/engine/</tspan>  the words it tells its</text>
+    <text class="m" x="528" y="174">  own sessions (its "handwriting")</text>
+    <text class="m" x="528" y="210"><tspan font-weight="700">test/</tspan>  its own (visible) tests</text>
+    <text class="m" x="528" y="246"><tspan font-weight="700">docs/</tspan>  notes</text>
+    <text class="s" x="528" y="286">It can change what it says, never what is checked.</text>
+  </svg></div>
+</section>
+
+<!-- 5 -->
+<section class="slide" aria-label="What an item looks like">
+  <div class="kicker">The unit of work</div>
+  <h2>An item is one small, exact assignment</h2>
+  <div class="two">
+    <ul class="points">
+      <li><b>Goal:</b> what it's for, in a sentence or two.</li>
+      <li class="flow"><b>Contract:</b> the exact promise: which command, what it prints, which error codes. This is what the secret tests check, so it must be precise.</li>
+      <li><b>Why:</b> the reason it's worth doing.</li>
+      <li class="warn"><b>Small on purpose:</b> one AI session must be able to finish it, about 50 to 400 lines.</li>
+    </ul>
+    <div class="art"><svg viewBox="0 0 460 400" role="img" aria-label="An example backlog item file">
+      <rect class="box" x="20" y="10" width="420" height="380" rx="8"/>
+      <rect x="20" y="10" width="420" height="44" rx="8" fill="var(--well)"/>
+      <text class="tagt" x="40" y="39">backlog/042-greeter.md</text>
+      <text class="m" x="40" y="88" fill="var(--steel)">id: 042   title: Greeter</text>
+      <text class="h" x="40" y="132">Goal</text>
+      <text class="m" x="40" y="160">Greets a person by name.</text>
+      <text class="h" x="40" y="206" fill="var(--flow)">Contract</text>
+      <text class="m" x="40" y="234">node src/greet.ts bob</text>
+      <text class="m" x="40" y="258">  prints "hello, bob" and exits 0.</text>
+      <text class="m" x="40" y="282">No name: error, exit code 2.</text>
+      <text class="h" x="40" y="328">Why</text>
+      <text class="m" x="40" y="356">Something small to build.</text>
+    </svg></div>
+  </div>
+</section>
+
+<!-- 6 -->
+<section class="slide" aria-label="The whole loop">
+  <div class="kicker">The whole thing on one page</div>
+  <h2>Two loops: plan new work, then build it</h2>
+  <p class="lede">The kernel keeps going round. If there's an item waiting, it builds it. If not, it plans one. One step at a time, never two at once.</p>
+  <div class="art"><svg viewBox="0 0 980 360" role="img" aria-label="Planning loop: proposer, examiner, red check, backlog. Building loop: builder, gates, plant bugs, merge.">
+    <text class="tagt" x="20" y="30" fill="var(--steel)">Plan, when nothing is waiting</text>
+    <rect class="ai" x="20" y="44" width="150" height="70" rx="8"/><text class="h c" x="95" y="76">Proposer</text><text class="s c" x="95" y="99">or npm run add</text>
+    <rect class="ai" x="220" y="44" width="150" height="70" rx="8"/><text class="h c" x="295" y="76">Examiner</text><text class="s c" x="295" y="99">secret tests</text>
+    <rect class="code" x="420" y="44" width="150" height="70" rx="8"/><text class="h c" x="495" y="76">Red check</text><text class="s c" x="495" y="99">tests must fail now</text>
+    <path class="wire flow" d="M170 79 H216"/><path class="wire flow" d="M370 79 H416"/>
+    <rect class="box" x="640" y="30" width="190" height="98" rx="8"/><text class="h c" x="735" y="68">Backlog</text><text class="s c" x="735" y="92">item + its secret</text><text class="s c" x="735" y="110">tests, waiting</text>
+    <path class="wire flow" d="M570 79 H636"/>
+    <path class="wire flow" d="M735 128 V176 H95 V214"/>
+    <text class="tagt" x="110" y="208" fill="var(--steel)">Build, one item at a time</text>
+    <rect class="ai" x="20" y="218" width="150" height="80" rx="8"/><text class="h c" x="95" y="252">Builder</text><text class="s c" x="95" y="276">writes the code</text>
+    <rect class="code" x="220" y="218" width="150" height="80" rx="8"/><text class="h c" x="295" y="252">Gates</text><text class="s c" x="295" y="276">5 test doors</text>
+    <rect class="code" x="420" y="218" width="150" height="80" rx="8"/><text class="h c" x="495" y="252">Plant bugs</text><text class="s c" x="495" y="276">test the tests</text>
+    <rect class="okbox" x="640" y="218" width="190" height="80" rx="8"/><text class="h c" x="735" y="252">Merge</text><text class="s c" x="735" y="276">into main</text>
+    <path class="wire flow" d="M170 258 H216"/><path class="wire flow" d="M370 258 H416"/><path class="wire flow" d="M570 258 H636"/>
+    <path class="wire bad" d="M295 298 V336 H95 V302"/><text class="s" x="120" y="352" fill="var(--alarm)">failed: try again, with the reason (3 tries)</text>
+    <path class="wire dim" d="M830 258 H930 V79 H834"/><text class="s" x="860" y="170">next</text>
+  </svg></div>
+</section>
+
+<!-- 7 -->
+<section class="slide" aria-label="Step 1: proposer">
+  <div class="kicker">Step 1 of 6: plan</div>
+  <h2>The proposer writes the next assignment</h2>
+  <div class="two">
+    <ul class="points">
+      <li class="flow"><b>When:</b> only when nothing is waiting to be built.</li>
+      <li><b>It reads:</b> your <code>backlog/_charter.md</code> (your direction), the code, and the factory's own history: what failed, what cost a lot.</li>
+      <li><b>It writes:</b> one item with a Goal, an exact Contract and a Why.</li>
+      <li class="warn"><b>Or you ask:</b> <code>npm run add -- "what you want"</code>. A drafter writes the item from your words, you approve it, and it waits in a queue for the factory.</li>
+    </ul>
+    <div class="art"><svg viewBox="0 0 460 360" role="img" aria-label="Charter, code and history go into the proposer, which writes one item">
+      <rect class="box" x="10" y="20" width="150" height="56" rx="6"/><text class="m c" x="85" y="54">Your charter</text>
+      <rect class="box" x="10" y="96" width="150" height="56" rx="6"/><text class="m c" x="85" y="130">The code</text>
+      <rect class="box" x="10" y="172" width="150" height="56" rx="6"/><text class="m c" x="85" y="206">Past results</text>
+      <path class="wire" d="M160 48 Q210 48 236 110"/><path class="wire" d="M160 124 H232"/><path class="wire" d="M160 200 Q210 200 236 140"/>
+      <rect class="ai" x="236" y="80" width="150" height="90" rx="8"/><text class="h c" x="311" y="120">Proposer</text><text class="s c" x="311" y="146">AI session</text>
+      <path class="wire flow" d="M311 170 V246"/>
+      <rect class="box" x="226" y="250" width="170" height="90" rx="6"/><text class="h c" x="311" y="285">New item</text><text class="s c" x="311" y="310">Goal, Contract, Why</text>
+      <rect class="warnbox" x="10" y="276" width="170" height="64" rx="6"/><text class="m c" x="95" y="304">npm run add</text><text class="s c" x="95" y="326">(you ask)</text>
+      <path class="wire" d="M180 308 H222"/>
+    </svg></div>
+  </div>
+</section>
+
+<!-- 8 -->
+<section class="slide" aria-label="Step 2: examiner and red check">
+  <div class="kicker">Step 2 of 6: plan</div>
+  <h2>The examiner writes the secret exam</h2>
+  <div class="two">
+    <ul class="points">
+      <li class="flow"><b>Examiner:</b> a different AI session reads only the item and writes tests for its Contract. These are the <b>hidden checks</b>.</li>
+      <li><b>Locked away:</b> they live in a separate private repository. Builders can never read them.</li>
+      <li class="warn"><b>Red check:</b> the new tests must <b>fail</b> on today's code. The feature doesn't exist yet, so a test that already passes tests nothing.</li>
+      <li><b>Two tries:</b> if the examiner can't write good tests twice, the item is thrown away.</li>
+    </ul>
+    <div class="art"><svg viewBox="0 0 460 380" role="img" aria-label="Examiner writes hidden checks; they must fail on today's code before the item is accepted">
+      <rect class="box" x="20" y="20" width="150" height="70" rx="6"/><text class="h c" x="95" y="62">Item</text>
+      <path class="wire" d="M170 55 H226"/>
+      <rect class="ai" x="230" y="15" width="210" height="80" rx="8"/><text class="h c" x="335" y="50">Examiner</text><text class="s c" x="335" y="75">writes hidden checks</text>
+      <path class="wire flow" d="M335 95 V150"/>
+      <rect class="code" x="200" y="154" width="270" height="92" rx="8"/><text class="h c" x="335" y="190">Red check</text><text class="s c" x="335" y="216">run them on today's code</text>
+      <path class="wire" d="M270 246 Q240 300 150 316"/><path class="wire bad" d="M400 246 Q420 300 420 318"/>
+      <rect class="okbox" x="10" y="296" width="200" height="70" rx="6"/><text class="h c" x="110" y="326">They fail</text><text class="s c" x="110" y="350">good: item accepted</text>
+      <rect class="badbox" x="290" y="320" width="170" height="52" rx="6"/><text class="m c" x="375" y="352">They pass: useless</text>
+    </svg></div>
+  </div>
+</section>
+
+<!-- 9 -->
+<section class="slide" aria-label="Step 3: builder">
+  <div class="kicker">Step 3 of 6: build</div>
+  <h2>The builder does the homework, in a sealed room</h2>
+  <div class="two">
+    <ul class="points">
+      <li class="flow"><b>Its own copy:</b> each attempt gets a fresh copy of the code (a git "worktree"), so nothing touches yours.</li>
+      <li><b>A sealed room:</b> a sandbox. No internet, can only write in its own copy, can't read the hidden checks.</li>
+      <li><b>It sees:</b> the item, the code, and if this is a retry, why the last try failed.</li>
+      <li class="warn"><b>Time limit:</b> 45 minutes. Then the kernel commits whatever it wrote and starts checking.</li>
+    </ul>
+    <div class="art"><svg viewBox="0 0 460 360" role="img" aria-label="The builder works inside a sandbox with its own copy of the code; the hidden checks and the internet are outside">
+      <rect x="40" y="30" width="300" height="300" rx="10" fill="none" stroke="var(--ink)" stroke-width="3" stroke-dasharray="10 6"/>
+      <text class="tagt" x="60" y="58" fill="var(--steel)">Sandbox</text>
+      <rect class="ai" x="90" y="90" width="200" height="90" rx="8"/><text class="h c" x="190" y="130">Builder</text><text class="s c" x="190" y="156">AI session</text>
+      <rect class="box" x="90" y="210" width="200" height="90" rx="8"/><text class="h c" x="190" y="250">Its own copy</text><text class="s c" x="190" y="276">of the code</text>
+      <path class="wire flow" d="M190 180 V206"/>
+      <rect class="badbox" x="360" y="70" width="90" height="70" rx="6"/><text class="m c" x="405" y="100">Hidden</text><text class="m c" x="405" y="122">checks</text>
+      <rect class="badbox" x="360" y="200" width="90" height="70" rx="6"/><text class="m c" x="405" y="232">Internet</text>
+      <text class="h c" x="352" y="112" fill="var(--alarm)">✗</text><text class="h c" x="352" y="242" fill="var(--alarm)">✗</text>
+    </svg></div>
+  </div>
+</section>
+
+<!-- 10 -->
+<section class="slide" aria-label="Step 4: gates">
+  <div class="kicker">Step 4 of 6: check</div>
+  <h2>Five doors, in order. Fail one and it's over.</h2>
+  <p class="lede">These "gates" are plain code. The first closed door ends the attempt, and its message becomes the hint for the next try.</p>
+  <div class="art"><svg viewBox="0 0 990 320" role="img" aria-label="Five gates: scope, tests, engine, hidden checks, regression">
+    <g>
+      <rect class="code" x="10" y="40" width="180" height="150" rx="8"/><text class="h c" x="100" y="80">1. Scope</text><text class="s c" x="100" y="110">Only allowed</text><text class="s c" x="100" y="130">folders changed?</text><text class="s c" x="100" y="162">src/ test/ docs/</text>
+      <rect class="code" x="205" y="40" width="180" height="150" rx="8"/><text class="h c" x="295" y="80">2. Tests</text><text class="s c" x="295" y="110">Do the project's</text><text class="s c" x="295" y="130">own tests pass?</text><text class="s c" x="295" y="162">old and new</text>
+      <rect class="code" x="400" y="40" width="180" height="150" rx="8"/><text class="h c" x="490" y="80">3. Engine</text><text class="s c" x="490" y="110">If the prompt code</text><text class="s c" x="490" y="130">changed, does it</text><text class="s c" x="490" y="150">still work?</text>
+      <rect class="code" x="595" y="40" width="180" height="150" rx="8" style="stroke:var(--flow)"/><text class="h c" x="685" y="80">4. Hidden</text><text class="s c" x="685" y="110">Does it pass ITS</text><text class="s c" x="685" y="130">secret exam?</text><text class="s c" x="685" y="162">"did what was asked"</text>
+      <rect class="code" x="790" y="40" width="190" height="150" rx="8" style="stroke:var(--flow)"/><text class="h c" x="885" y="80">5. Regression</text><text class="s c" x="885" y="110">Do ALL older</text><text class="s c" x="885" y="130">items' exams pass?</text><text class="s c" x="885" y="162">"broke nothing"</text>
+    </g>
+    <path class="wire flow" d="M190 115 H201"/><path class="wire flow" d="M385 115 H396"/><path class="wire flow" d="M580 115 H591"/><path class="wire flow" d="M775 115 H786"/>
+    <rect class="badbox" x="20" y="236" width="740" height="64" rx="8"/>
+    <text class="m c" x="390" y="274">Any door closed → attempt failed → the builder tries again (3 tries in all)</text>
+    <path class="wire bad" d="M100 190 V232"/><path class="wire bad" d="M295 190 V232"/><path class="wire bad" d="M490 190 V232"/><path class="wire bad" d="M685 190 V232"/><path class="wire bad" d="M885 190 Q885 268 764 268"/>
+  </svg></div>
+</section>
+
+<!-- 11 -->
+<section class="slide" aria-label="Step 5: plant bugs">
+  <div class="kicker">Step 5 of 6: check the checks</div>
+  <h2>Plant fake bugs to see if the exam is any good</h2>
+  <div class="two">
+    <ul class="points">
+      <li class="flow"><b>The worry:</b> an AI wrote the exam. Maybe it's too easy, and broken code would pass too.</li>
+      <li><b>The trick:</b> the kernel makes up to 30 tiny deliberate mistakes in the new code, like turning <code>&lt;</code> into <code>&gt;</code> or <code>1</code> into <code>2</code>, and runs the exam on each.</li>
+      <li class="ok"><b>Score:</b> the share of mistakes the exam catches. It must catch at least <b>70%</b>.</li>
+      <li class="warn"><b>Too low?</b> The examiner gets one chance to make the exam harder, shown the mistakes it missed. Still too low: the item is <b>parked</b> and not merged.</li>
+    </ul>
+    <div class="art"><svg viewBox="0 0 460 380" role="img" aria-label="Thirty copies with one planted bug each; the exam catches 24 of 30, which is 80 percent, enough">
+      <text class="tagt" x="20" y="28" fill="var(--steel)">30 copies, one planted bug each</text>
+      <g id="mutants"></g>
+      <rect class="okbox" x="20" y="290" width="420" height="72" rx="8"/>
+      <text class="h" x="40" y="322">Caught 24 of 30 = 80%</text>
+      <text class="s" x="40" y="346">over 70%: the exam is trusted, the code can merge</text>
+    </svg></div>
+  </div>
+</section>
+
+<!-- 12 -->
+<section class="slide" aria-label="Step 6: merge">
+  <div class="kicker">Step 6 of 6: keep</div>
+  <h2>Merge: put it in the book, carefully</h2>
+  <div class="two">
+    <ul class="points">
+      <li><b>Catch up:</b> while it was building, other work may have landed. The kernel moves the work on top of the newest code ("rebase").</li>
+      <li class="flow"><b>Check again:</b> it runs the doors again on the combined code ("reverify").</li>
+      <li class="ok"><b>Keep it:</b> it moves <code>main</code> forward and pushes to GitHub. The item is <b>done</b>.</li>
+      <li><b>Then:</b> the loop goes round for the next item.</li>
+    </ul>
+    <div class="art"><svg viewBox="0 0 460 300" role="img" aria-label="The job branch is moved onto the newest main, checked again, and main moves forward">
+      <line x1="30" y1="200" x2="430" y2="200" stroke="var(--steel)" stroke-width="5"/>
+      <text class="tagt" x="30" y="232" fill="var(--steel)">main</text>
+      <circle cx="70" cy="200" r="12" fill="var(--steel)"/><circle cx="170" cy="200" r="12" fill="var(--steel)"/><circle cx="270" cy="200" r="12" fill="var(--steel)"/>
+      <path d="M70 200 Q100 110 160 110" fill="none" stroke="var(--pipe)" stroke-width="4" stroke-dasharray="6 6"/>
+      <circle cx="170" cy="110" r="12" fill="none" stroke="var(--pipe)" stroke-width="3"/><text class="s" x="120" y="88">job (old start)</text>
+      <path class="wire flow" d="M190 110 Q240 90 300 110"/>
+      <path d="M270 200 Q300 130 330 120" fill="none" stroke="var(--flow)" stroke-width="4"/>
+      <circle cx="345" cy="115" r="14" fill="var(--flow)"/><text class="s" x="232" y="74">moved on top, checked again</text>
+      <path class="wire flow" d="M355 128 Q380 180 382 190"/>
+      <circle cx="390" cy="200" r="15" fill="var(--ok)"/><text class="h" x="370" y="262" fill="var(--ok)">done</text>
+    </svg></div>
+  </div>
+</section>
+
+<!-- 13 -->
+<section class="slide" aria-label="Item states">
+  <div class="kicker">Where an item can be</div>
+  <h2>Every item is in one of six states</h2>
+  <div class="art"><svg viewBox="0 0 980 420" role="img" aria-label="Item states: pending, running, done, stuck, parked, blocked; stuck and parked go back to pending with npm run retry">
+    <rect class="well" x="20" y="10" width="200" height="76" rx="8"/><text class="h c" x="120" y="42">blocked</text><text class="s c" x="120" y="66">has no exam yet</text>
+    <rect class="box" x="20" y="150" width="200" height="90" rx="8"/><text class="h c" x="120" y="188">pending</text><text class="s c" x="120" y="214">waiting its turn</text>
+    <rect class="ai" x="300" y="150" width="200" height="90" rx="8"/><text class="h c" x="400" y="188">running</text><text class="s c" x="400" y="214">being built now</text>
+    <rect class="okbox" x="600" y="20" width="200" height="86" rx="8"/><text class="h c" x="700" y="56">done</text><text class="s c" x="700" y="82">merged into main</text>
+    <rect class="badbox" x="600" y="152" width="200" height="86" rx="8"/><text class="h c" x="700" y="188">stuck</text><text class="s c" x="700" y="214">failed 3 tries</text>
+    <rect class="warnbox" x="600" y="284" width="200" height="86" rx="8"/><text class="h c" x="700" y="320">parked</text><text class="s c" x="700" y="346">exam too easy</text>
+    <path class="wire flow" d="M220 195 H296"/>
+    <path class="wire" d="M500 175 Q560 70 596 64"/><path class="wire bad" d="M500 195 H596"/><path class="wire" d="M500 215 Q560 320 596 326"/>
+    <path class="wire bad" d="M400 150 Q400 110 330 110 Q240 110 200 146"/><text class="s" x="270" y="100">failed, tries left</text>
+    <path d="M800 195 H860 M800 327 H860" fill="none" stroke="var(--pipe)" stroke-width="2.5" stroke-dasharray="4 5"/>
+    <path class="wire dim" d="M860 195 V404 H120 V244"/>
+    <text class="s" x="400" y="394" text-anchor="middle">npm run retry, after you fix the cause</text>
+  </svg></div>
+</section>
+
+<!-- 14 -->
+<section class="slide" aria-label="When things go wrong">
+  <div class="kicker">Safety switches</div>
+  <h2>When things go wrong, it stops instead of wasting money</h2>
+  <div class="art" style="align-items:flex-start"><table class="t">
+    <tr><th>Switch</th><th>When it trips</th><th>What you do</th></tr>
+    <tr><td>Stuck</td><td>An item failed 3 times. Trying the same thing a 4th time would fail the same way.</td><td>Read why (click the item on the line page), fix the item, its exam or the kernel, then <code>npm run retry -- 014</code>.</td></tr>
+    <tr><td>Parked</td><td>The code passed, but its exam caught under 70% of the planted bugs.</td><td>Make the exam stronger, then retry.</td></tr>
+    <tr><td>Proposal halt</td><td>The last 3 items the factory wrote itself all got stuck or parked.</td><td>Fix them, or start with <code>--reset-proposals</code>.</td></tr>
+    <tr><td>Engine rollback</td><td>Builds keep failing right after the factory changed its own prompts.</td><td>Nothing: it goes back to the last prompts that worked.</td></tr>
+    <tr><td>Spend cap</td><td>$100 spent today (API key) or 80% of the usage window (subscription).</td><td>Wait until midnight, or raise the cap.</td></tr>
+    <tr><td>Hard stop</td><td>Repeated errors or a billing problem. It writes <code>.factory/STOP</code>.</td><td>Fix the cause, delete the file, start again.</td></tr>
+  </table></div>
+</section>
+
+<!-- 15 -->
+<section class="slide" aria-label="Where things live">
+  <div class="kicker">The map</div>
+  <h2>Where everything lives</h2>
+  <div class="art"><svg viewBox="0 0 980 360" role="img" aria-label="The public repository, the private repository and this machine's local state">
+    <rect class="box" x="10" y="10" width="390" height="340" rx="10"/>
+    <text class="h" x="30" y="46">This repository (GitHub)</text>
+    <text class="m" x="30" y="90"><tspan font-weight="700">kernel/</tspan> the rules</text>
+    <text class="m" x="30" y="124"><tspan font-weight="700">src/engine/</tspan> the prompts</text>
+    <text class="m" x="30" y="158"><tspan font-weight="700">src/ test/ docs/</tspan> what it built</text>
+    <text class="m" x="30" y="192"><tspan font-weight="700">backlog/</tspan> the items + charter</text>
+    <text class="m" x="30" y="226"><tspan font-weight="700">decisions/</tspan> why it's built so</text>
+    <text class="m" x="30" y="260"><tspan font-weight="700">ARCHITECTURE.md</tspan> the written version</text>
+    <text class="s" x="30" y="318">Builders can read all of this.</text>
+    <rect class="code" x="420" y="10" width="270" height="340" rx="10"/>
+    <text class="h" x="440" y="46">private/ (own repo)</text>
+    <text class="m" x="440" y="90"><tspan font-weight="700">holdout/</tspan> secret exams</text>
+    <text class="m" x="440" y="124"><tspan font-weight="700">projects/</tspan> other projects</text>
+    <text class="m" x="440" y="158"><tspan font-weight="700">machines/</tspan> who runs what</text>
+    <text class="s" x="440" y="318">Builders can never read this.</text>
+    <rect class="well" x="710" y="10" width="260" height="340" rx="10"/>
+    <text class="h" x="730" y="46">.factory/ (this laptop)</text>
+    <text class="m" x="730" y="90"><tspan font-weight="700">factory.db</tspan> the diary:</text>
+    <text class="m" x="730" y="114">  every job and event</text>
+    <text class="m" x="730" y="148"><tspan font-weight="700">requests/</tspan> npm run add</text>
+    <text class="m" x="730" y="182"><tspan font-weight="700">repos/</tspan> cloned projects</text>
+    <text class="m" x="730" y="216"><tspan font-weight="700">STOP</tspan> if it stopped</text>
+    <text class="s" x="730" y="318">Not in git; one per machine.</text>
+  </svg></div>
+</section>
+
+<!-- 16 -->
+<section class="slide" aria-label="Using it">
+  <div class="kicker">Driving it</div>
+  <h2>The commands you'll actually use</h2>
+  <div class="art" style="align-items:flex-start"><table class="t">
+    <tr><th>Command</th><th>What it does</th></tr>
+    <tr><td>npm run factory</td><td>Start it. It runs until you stop it, and opens the line page at http://127.0.0.1:4500.</td></tr>
+    <tr><td>npm run factory &lt;git url&gt;</td><td>Work only on that repository (it clones it if needed).</td></tr>
+    <tr><td>npm run add -- "…"</td><td>Ask for something in plain words. You approve the draft; it's built before the factory's own ideas.</td></tr>
+    <tr><td>npm run watch</td><td>What's happening, in a terminal: current step, spend, problems.</td></tr>
+    <tr><td>npm run retry -- 014</td><td>Give a stuck or parked item fresh tries, after fixing why it failed.</td></tr>
+    <tr><td>npm run stop</td><td>Stop after the current step (or press Ctrl-C).</td></tr>
+    <tr><td>npm run doctor</td><td>Check this machine is set up right.</td></tr>
+  </table></div>
+</section>
+
+<!-- 17 -->
+<section class="slide" aria-label="Other projects and machines">
+  <div class="kicker">Beyond itself</div>
+  <h2>It also builds your other projects, on any of your machines</h2>
+  <div class="two">
+    <ul class="points">
+      <li class="flow"><b>Other projects:</b> register a repo (like cookbook) and it gets its own charter, backlog and secret exams. The factory takes turns between projects.</li>
+      <li><b>The 20% rule:</b> while other projects have work, the factory spends at most 20% of the week's usage on improving itself.</li>
+      <li><b>Several machines:</b> each laptop claims what it works on (<code>private/machines/</code>), so two never build the same thing.</li>
+      <li class="warn"><b>Shared truth:</b> what's done is read from <code>main</code>'s history, not from one laptop's diary.</li>
+    </ul>
+    <div class="art"><svg viewBox="0 0 460 340" role="img" aria-label="Two laptops share GitHub; each builds the projects it claims">
+      <rect class="okbox" x="140" y="20" width="180" height="80" rx="8"/><text class="h c" x="230" y="56">GitHub</text><text class="s c" x="230" y="80">main + private repo</text>
+      <rect class="ai" x="20" y="220" width="180" height="96" rx="8"/><text class="h c" x="110" y="256">Laptop A</text><text class="s c" x="110" y="282">claims: factory</text>
+      <rect class="ai" x="260" y="220" width="180" height="96" rx="8"/><text class="h c" x="350" y="256">Laptop B</text><text class="s c" x="350" y="282">claims: cookbook</text>
+      <path class="wire flow" d="M110 220 Q110 140 180 104"/><path class="wire flow" d="M350 220 Q350 140 280 104"/>
+      <text class="s c" x="230" y="170">push work, pull state</text>
+    </svg></div>
+  </div>
+</section>
+
+<!-- 18 -->
+<section class="slide" aria-label="Why it fails today">
+  <div class="kicker">What we learned the hard way</div>
+  <h2>Why it failed so much: exams that froze a whole letter</h2>
+  <div class="two">
+    <ul class="points">
+      <li><b>Many items edit the same "letter":</b> the instructions the factory gives its builders.</li>
+      <li class="bad"><b>Their exams saved a copy of the whole letter</b> and demanded an exact match.</li>
+      <li class="bad"><b>The next item adds a paragraph</b>, as asked, and an old exam says "the letter changed!" at door 5.</li>
+      <li class="ok"><b>The fix:</b> an exam checks only what its own item added ("is my paragraph there?"), never the whole letter.</li>
+    </ul>
+    <div class="art"><svg viewBox="0 0 460 360" role="img" aria-label="Item 016's exam saved the whole letter; item 017 adds a section; the old exam fails">
+      <text class="tagt" x="20" y="30" fill="var(--steel)">Monday: item 016</text>
+      <rect class="box" x="20" y="40" width="190" height="120" rx="6"/><text class="m" x="36" y="72">intro</text><text class="m" x="36" y="100">rules</text><text class="m" x="36" y="128" fill="var(--flow)">+ section A</text>
+      <rect class="warnbox" x="240" y="40" width="200" height="120" rx="6"/><text class="m" x="256" y="72">016's exam saves:</text><text class="m" x="256" y="100">"intro + rules + A,</text><text class="m" x="256" y="124">exactly"</text>
+      <text class="tagt" x="20" y="200" fill="var(--steel)">Tuesday: item 017</text>
+      <rect class="box" x="20" y="210" width="190" height="140" rx="6"/><text class="m" x="36" y="242">intro</text><text class="m" x="36" y="270">rules</text><text class="m" x="36" y="298">section A</text><text class="m" x="36" y="326" fill="var(--flow)">+ section B</text>
+      <rect class="badbox" x="240" y="230" width="200" height="100" rx="6"/><text class="h" x="256" y="266" fill="var(--alarm)">✗ "changed!"</text><text class="s" x="256" y="294">017 did its job,</text><text class="s" x="256" y="314">and fails anyway</text>
+    </svg></div>
+  </div>
+</section>
+
+<!-- 19 -->
+<section class="slide" aria-label="Glossary">
+  <div class="kicker">Cheat sheet</div>
+  <h2>The words, in one place</h2>
+  <div class="art" style="align-items:flex-start"><table class="t">
+    <tr><td>Kernel</td><td>The rules: plain code that runs everything. Only people change it.</td><td>Engine</td><td>The factory's own code that writes what it tells its sessions.</td></tr>
+    <tr><td>Proposer</td><td>AI that writes the next item.</td><td>Drafter</td><td>AI that writes an item from your words.</td></tr>
+    <tr><td>Examiner</td><td>AI that writes an item's secret exam.</td><td>Builder</td><td>AI that writes the code.</td></tr>
+    <tr><td>Item</td><td>One small assignment: Goal, Contract, Why.</td><td>Contract</td><td>The exact promise the exam tests.</td></tr>
+    <tr><td>Hidden checks</td><td>The secret exam. Builders never see it.</td><td>Red check</td><td>A new exam must fail before the feature exists.</td></tr>
+    <tr><td>Gates</td><td>The 5 doors every build must pass.</td><td>Regression</td><td>Breaking something that already worked.</td></tr>
+    <tr><td>Planted bugs</td><td>Fake mistakes to test the exam.</td><td>Kill rate</td><td>Share of fake mistakes caught; needs 70%.</td></tr>
+    <tr><td>Job</td><td>One attempt at one item.</td><td>Worktree</td><td>The builder's own copy of the code.</td></tr>
+    <tr><td>Stuck</td><td>Failed 3 tries; needs you.</td><td>Parked</td><td>Exam too easy; not merged.</td></tr>
+    <tr><td>Charter</td><td>Your direction for the proposer.</td><td>Line page</td><td>The live view at port 4500.</td></tr>
+  </table></div>
+</section>
+
+</main>
+<footer>
+  <button id="prev" aria-label="Previous slide">← Back</button>
+  <div class="bar" aria-hidden="true"><i id="progress"></i></div>
+  <span id="count"></span>
+  <button id="next" aria-label="Next slide">Next →</button>
+</footer>
+</div>
+<script>
+  // Thirty planted-bug copies: 24 caught (grey with a check), 6 missed (amber).
+  const g = document.getElementById('mutants');
+  const missed = new Set([4, 11, 17, 22, 26, 29]);
+  for (let i = 0; i < 30; i++) {
+    const x = 20 + (i % 10) * 42, y = 44 + Math.floor(i / 10) * 76;
+    const r = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    r.setAttribute('x', x); r.setAttribute('y', y); r.setAttribute('width', 34); r.setAttribute('height', 58); r.setAttribute('rx', 4);
+    r.setAttribute('class', missed.has(i) ? 'warnbox' : 'box');
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('x', x + 17); t.setAttribute('y', y + 37); t.setAttribute('class', 'h c');
+    t.textContent = missed.has(i) ? '!' : '✓';
+    g.append(r, t);
+  }
+
+  const slides = [...document.querySelectorAll('section.slide')];
+  let at = 0;
+  function go(n) {
+    at = Math.max(0, Math.min(slides.length - 1, n));
+    slides.forEach((s, i) => s.classList.toggle('on', i === at));
+    document.getElementById('count').textContent = `${at + 1} / ${slides.length}`;
+    document.getElementById('progress').style.width = `${((at + 1) / slides.length) * 100}%`;
+    document.getElementById('prev').disabled = at === 0;
+    document.getElementById('next').disabled = at === slides.length - 1;
+    history.replaceState(null, '', '#' + (at + 1));
+  }
+  document.getElementById('prev').onclick = () => go(at - 1);
+  document.getElementById('next').onclick = () => go(at + 1);
+  addEventListener('keydown', (e) => {
+    if (['ArrowRight', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); go(at + 1); }
+    if (['ArrowLeft', 'PageUp'].includes(e.key)) { e.preventDefault(); go(at - 1); }
+    if (e.key === 'Home') go(0);
+    if (e.key === 'End') go(slides.length - 1);
+  });
+  go((parseInt(location.hash.slice(1), 10) || 1) - 1);
+</script>
+</body>
+</html>

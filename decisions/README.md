@@ -34,3 +34,4 @@ Keep entries short, and update an entry's Decision if we later change course, ra
 | [003](003-retry-keeps-history.md) | 2026-12-18 | Retrying a stuck item keeps its history and stops counting it |
 | [004](004-requests-through-a-queue.md) | 2026-12-19 | Your requests go through a queue; only the factory writes the backlog |
 | [005](005-item-ids-never-reused.md) | 2026-12-19 | Item ids are never reused |
+| [006](006-kernel-rules-on-every-prompt.md) | 2026-12-21 | The kernel adds its scope rules to every examiner and proposer prompt |

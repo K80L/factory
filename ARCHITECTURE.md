@@ -46,6 +46,8 @@ The repository is split by who may change it.
 
 A job that changes anything outside `src/`, `test/` and `docs/` is rejected by the scope gate.
 So the factory can change how it talks to its sessions (the engine), but never how its work is checked (the kernel).
+For the same reason, the kernel adds its own rules after every examiner, strengthen and proposer prompt, whoever wrote the rest: an item's checks test only that item, and a contract promises only its own behavior.
+The engine can't drop them.
 That split is the core safety property: the thing being judged can't change the judge.
 
 ## The sessions (roles)
@@ -179,6 +181,7 @@ If the checks are still too weak, the item is parked.
 - **Contract:** the exact, testable part of an item: commands, functions, outputs, error cases. The examiner writes checks from it and the builder must satisfy it.
 - **Drafter:** the session `npm run add` uses to turn your request into an item.
 - **Engine:** `src/engine/`, the factory-owned code that writes every prompt.
+- **Kernel rules:** short rules the kernel adds after every examiner, strengthen and proposer prompt (`kernelRuleFor` in `kernel/prompts.ts`), so checks and contracts stay scoped to their own item.
 - **Event log:** the `events` table in `.factory/factory.db`; every step the factory takes is recorded there.
 - **Examiner:** the session that writes and strengthens hidden checks.
 - **Gate:** a deterministic check the kernel runs on every build (scope, tests, engine, holdout, regression).

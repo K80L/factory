@@ -31,6 +31,7 @@ import type { FactoryDb } from './db.ts';
 import { git } from './git.ts';
 import { makeScratch, runJailed } from './jail.ts';
 import { run } from './proc.ts';
+import { kernelRuleFor } from './prompts.ts';
 
 export const ENGINE_DIR = 'src/engine';
 export const ENGINE_MAIN = 'src/engine/main.ts';
@@ -116,6 +117,12 @@ export function promptProblem(op: EngineOp, request: Record<string, any>, prompt
   return null;
 }
 
+/** The kernel's own rule for this op goes after the prompt, whoever wrote it. */
+const withKernelRule = (op: string, prompt: string): string => {
+  const rule = kernelRuleFor(op);
+  return rule ? `${prompt}\n\n${rule}` : prompt;
+};
+
 /**
  * Gets a prompt from the engine, falling back to `fallback()` on any problem.
  * Logs an `engine` event (with `jobId`, if any) recording what was used.
@@ -144,7 +151,7 @@ export async function enginePrompt(
       const problem = promptProblem(op, { op, ...request }, prompt);
       if (!problem) {
         db.event('engine', { op, source: 'engine', version, commit, ms: Date.now() - t }, jobId);
-        return { prompt, source: 'engine', version, commit };
+        return { prompt: withKernelRule(op, prompt), source: 'engine', version, commit };
       }
       error = problem;
     } else {
@@ -156,7 +163,7 @@ export async function enginePrompt(
     fs.rmSync(scratch, { recursive: true, force: true });
   }
   db.event('engine', { op, source: 'fallback', version, commit, error: error?.slice(0, 1000), ms: Date.now() - t }, jobId);
-  return { prompt: fallback(), source: 'fallback', version, commit, error };
+  return { prompt: withKernelRule(op, fallback()), source: 'fallback', version, commit, error };
 }
 
 /** After a merge: the engine version that wrote this job's prompt is known good. */

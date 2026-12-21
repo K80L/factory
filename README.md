@@ -2,7 +2,7 @@
 
 An unattended software factory that builds and improves itself, one backlog item at a time, on a Claude subscription.
 
-New here? [ARCHITECTURE.md](ARCHITECTURE.md) explains the parts (proposer, examiner, builder, gates, hidden checks, planted bugs) and the words for them.
+New here? [ARCHITECTURE.md](ARCHITECTURE.md) explains the parts (proposer, examiner, builder, gates, hidden checks, planted bugs) and the words for them, and `slides/index.html` is the same story as a slideshow with diagrams (open it in a browser).
 
 ```
 backlog empty? ─► proposer ─► examiner ─► red check ─► backlog/NNN.md + holdout/NNN.test.ts

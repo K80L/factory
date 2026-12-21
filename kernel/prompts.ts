@@ -64,6 +64,27 @@ ${list}
 Set skip to true (and leave the other fields short) only if nothing worth building fits the charter.`;
 }
 
+/**
+ * Rules the kernel adds after every examiner, strengthen and proposer prompt, whoever
+ * wrote the rest (the engine or the built-in prompts). They're about what gets checked,
+ * which is the kernel's, so the engine can't drop them. See decisions/002 and 006.
+ */
+export const CHECK_SCOPE_RULE = `# Kernel rule: each item's checks test only that item
+These checks run again after every later job (the regression gate), for as long as the factory exists, and later items will change prompts, outputs and other code on purpose.
+- Test only what this item's contract requires. Never assert how other commands, functions, prompts, ops or projects behave.
+- Never assert that a whole prompt, or any long generated text, equals something: not a saved copy, not another function's output, not another run's output plus this item's part. Later items add their own parts to the same text. Check the specific heading, phrase, value or position the contract asks for.
+- Where the contract says something stays "unchanged" or "byte for byte as today", check only this item's part: without this item's input its section or text is absent, and with it, it appears once, in the right place. Never freeze today's text.
+- Don't write an assertion that no clause of this contract justifies.`;
+
+export const CONTRACT_SCOPE_RULE = `# Kernel rule: a contract promises only its own behavior
+- Don't promise that everything else stays "byte for byte as today", and don't list other prompts, ops or projects as unchanged. Earlier items are already protected by their own checks, and a frozen promise blocks every later item that changes the same text.
+- If the item changes a prompt, say what it adds and where (a heading, a phrase, its position relative to named sections), not the full text.`;
+
+/** The kernel's rule for an op, or '' for ops it doesn't add one to. */
+export function kernelRuleFor(op: string): string {
+  return op === 'examiner' || op === 'strengthen' ? CHECK_SCOPE_RULE : op === 'proposer' ? CONTRACT_SCOPE_RULE : '';
+}
+
 /** npm run add: turn the owner's plain request into one item, in the proposer's shape. */
 export function drafterPrompt(request: string, items: ItemSummary[]): string {
   const list = items.length
@@ -87,7 +108,9 @@ ${list}
 - One builder session can finish it: roughly 50 to 400 lines, all under src/, test/ or docs/, Node 24 built-ins only, no network, no new dependencies.
 - It has an exact, testable contract: a CLI command, an HTTP endpoint or an exported function, with precise inputs, outputs, formats, exit codes. Someone who never talks to you must be able to write acceptance tests from the contract alone, and two different correct implementations must both pass them. Don't specify things that don't matter (wording of help text, styling).
 - If it reads the factory database, say which tables and columns (see kernel/db.ts) and how missing data is handled.
-- The goal says what it is for and who uses it; the rationale says why, in the owner's terms.`;
+- The goal says what it is for and who uses it; the rationale says why, in the owner's terms.
+
+${CONTRACT_SCOPE_RULE}`;
 }
 
 export const PROPOSAL_SCHEMA = {
