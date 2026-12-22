@@ -20,6 +20,7 @@ The obvious place to say so, the examiner and proposer prompts, belongs to the e
 **Decision:**
 The kernel adds its rule (`kernelRuleFor` in `kernel/prompts.ts`, applied in `enginePrompt`).
 Examiners and strengtheners are told: test only this item's contract, never assert that a whole prompt or long generated text equals anything (a saved copy, another function's output, or another run's output plus this item's part), and check "unchanged" clauses through this item's part only (absent without its input, present once with it).
+**Update, 2026-12-22:** examiners are also told to shape requests to the engine like the kernel's own (`sampleRequests` in `kernel/engine.ts`): absent values left out, not `null`, and items with every field the kernel sends. Items 036 and 041 were stuck on checks that sent `null` fields and items without a `source`, which crashed or garbled the engine's existing code and had nothing to do with the items.
 Proposers and the `npm run add` drafter are told: promise only the item's own behavior, and for prompt changes say what is added and where, not the full text.
 The existing hidden checks were swept to the same rule.
 

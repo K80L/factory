@@ -777,6 +777,9 @@ test("kernel rules: examiner and proposer prompts end with the kernel's scope ru
   assert.match(examiner, /^ENGINE-MARK examiner/);
   assert.match(examiner, /\n\n# Kernel rule: each item's checks test only that item\n/);
   assert.ok(examiner.trimEnd().endsWith("Don't write an assertion that no clause of this contract justifies."), 'the rule comes last');
+  assert.match(examiner, /shape them like the requests the kernel really sends \(`sampleRequests` in `kernel\/engine\.ts`\)/, 'requests to the engine look like the kernel\'s');
+  assert.match(examiner, /leave absent values out instead of sending `null`/);
+  assert.match(examiner, /a builder's item: id, title, body, source; a proposer's items: id, title, status, source, and note only when there is one/);
   assert.ok(!proposer.includes('checks test only that item'), 'each op gets its own rule');
 });
 

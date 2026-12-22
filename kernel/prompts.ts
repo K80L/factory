@@ -74,6 +74,7 @@ These checks run again after every later job (the regression gate), for as long 
 - Test only what this item's contract requires. Never assert how other commands, functions, prompts, ops or projects behave.
 - Never assert that a whole prompt, or any long generated text, equals something: not a saved copy, not another function's output, not another run's output plus this item's part. Later items add their own parts to the same text. Check the specific heading, phrase, value or position the contract asks for.
 - Where the contract says something stays "unchanged" or "byte for byte as today", check only this item's part: without this item's input its section or text is absent, and with it, it appears once, in the right place. Never freeze today's text.
+- If a check sends requests to the factory's engine (\`src/engine/main.ts\`), shape them like the requests the kernel really sends (\`sampleRequests\` in \`kernel/engine.ts\`): leave absent values out instead of sending \`null\`, and give items every field the kernel gives them (a builder's item: id, title, body, source; a proposer's items: id, title, status, source, and note only when there is one). A check that fails only on input the kernel never sends blocks correct work.
 - Don't write an assertion that no clause of this contract justifies.`;
 
 export const CONTRACT_SCOPE_RULE = `# Kernel rule: a contract promises only its own behavior
