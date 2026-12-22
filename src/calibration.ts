@@ -1,11 +1,12 @@
 // Calibration report: per-run kill rates and which planted bugs the hidden checks miss.
-// node src/calibration.ts --db <path> [--since <date>] [--min <rate>] [--json]
+// node src/calibration.ts --db <path> [--since <date>] [--min <rate>] [--project <name>] [--json]
 
 import fs from 'node:fs';
 import { FactoryDb } from '../kernel/db.ts';
 import { parseSince } from './report.ts';
+import { projectOf } from './project-of.ts';
 
-const USAGE = 'usage: node src/calibration.ts --db <path> [--since <date>] [--min <rate>] [--json]';
+const USAGE = 'usage: node src/calibration.ts --db <path> [--since <date>] [--min <rate>] [--project <name>] [--json]';
 
 export type SurvivorKind = 'operator' | 'string' | 'boolean' | 'number' | 'unparsed';
 
@@ -145,10 +146,15 @@ function table(heading: string, columns: string[], rows: (string | number)[][]):
   ];
 }
 
-export function renderText(r: Report): string {
+export function filterCalibrationByProject(rows: CalibrationRow[], project?: string): CalibrationRow[] {
+  if (project === undefined) return rows.slice();
+  return rows.filter((row) => projectOf(str(parseData(row.data).item, 'factory')) === project);
+}
+
+export function renderText(r: Report, project?: string): string {
   const s = r.summary;
   const lines = [
-    '# Calibration',
+    project === undefined ? '# Calibration' : `# Calibration (project: ${project})`,
     `Runs: ${s.runs}, below ${String(r.min)}: ${s.below}, mean score: ${pct(s.meanScore)}, caught ${s.killed}/${s.total}`,
     ...table('## Runs', ['event', 'job', 'item', 'source', 'round', 'score', 'caught', 'baseline', 'below'],
       r.runs.map((x) => [x.id, x.job ?? '-', x.item, x.source, x.round, pct(x.score), `${x.killed}/${x.total}`,
@@ -160,21 +166,23 @@ export function renderText(r: Report): string {
   return `${lines.join('\n')}\n`;
 }
 
-export function parseArgs(args: string[]): { db: string; since?: number; min: number; json: boolean } {
+export function parseArgs(args: string[]): { db: string; since?: number; min: number; json: boolean; project?: string } {
   let db: string | undefined;
   let since: number | undefined;
   let min = 0.7;
   let json = false;
+  let project: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === '--json') {
       json = true;
       continue;
     }
-    if (flag !== '--db' && flag !== '--since' && flag !== '--min') throw new Error(`unknown argument: ${flag}`);
+    if (flag !== '--db' && flag !== '--since' && flag !== '--min' && flag !== '--project') throw new Error(`unknown argument: ${flag}`);
     const value = args[++i];
     if (value === undefined || value === '' || value.startsWith('--')) throw new Error(`${flag} needs a value`);
     if (flag === '--db') db = value;
+    else if (flag === '--project') project = value;
     else if (flag === '--since') {
       const ms = parseSince(value);
       if (Number.isNaN(ms)) throw new Error(`invalid --since date: ${value}`);
@@ -186,7 +194,7 @@ export function parseArgs(args: string[]): { db: string; since?: number; min: nu
     }
   }
   if (db === undefined) throw new Error('--db is required');
-  return { db, since, min, json };
+  return { db, since, min, json, project };
 }
 
 function readCalibration(db: FactoryDb, since: number): CalibrationRow[] {
@@ -207,12 +215,13 @@ function readCalibration(db: FactoryDb, since: number): CalibrationRow[] {
 function main(args: string[]): number {
   let out: string;
   try {
-    const { db: file, since, min, json } = parseArgs(args);
+    const { db: file, since, min, json, project } = parseArgs(args);
     if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`database not found: ${file}`);
     const db = new FactoryDb(file, { readOnly: true });
     try {
-      const report = summarizeCalibration(readCalibration(db, since ?? Number.MIN_SAFE_INTEGER), min);
-      out = json ? `${JSON.stringify(report)}\n` : renderText(report);
+      const report = summarizeCalibration(
+        filterCalibrationByProject(readCalibration(db, since ?? Number.MIN_SAFE_INTEGER), project), min);
+      out = json ? `${JSON.stringify(project === undefined ? report : { ...report, project })}\n` : renderText(report, project);
     } finally {
       db.close();
     }
