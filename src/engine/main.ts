@@ -20,6 +20,7 @@ import { contractSizeGuide } from './size-guide.ts';
 import { withoutNullFields } from './null-fields.ts';
 import { siblingFilterBlock } from './sibling-filters.ts';
 import { failingClauses } from './failing-clauses.ts';
+import { withContractChecklist } from './contract-checklist.ts';
 
 export interface AnswerContext {
   events?: EventRow[];
@@ -43,7 +44,7 @@ function answerForProject(req: any, ctx?: AnswerContext): { prompt: string } {
   const p = req.project;
   switch (req.op) {
     case 'builder':
-      return { prompt: withPlantedBugs(withLiterals(projectBuilderPrompt(p, req.item, req.previousFailure ?? undefined), req.item), plantedBugsBlock()) };
+      return { prompt: withContractChecklist(withPlantedBugs(withLiterals(projectBuilderPrompt(p, req.item, req.previousFailure ?? undefined), req.item), plantedBugsBlock()), req.item) };
     case 'proposer':
       return {
         prompt: withBlock(
@@ -140,9 +141,9 @@ export function answer(rawReq: any, ctx?: AnswerContext): { prompt: string } {
       const head = `# Backlog item ${req.item?.id}: ${req.item?.title}\n\n${req.item?.body}`;
       const extra = [siblings, failingClauses(req.item?.body, req.previousFailure)].filter(Boolean).join('\n\n');
       const at = extra ? base.indexOf(head) : -1;
-      if (at < 0) return { prompt: base };
+      if (at < 0) return { prompt: withContractChecklist(base, req.item) };
       const end = at + head.length;
-      return { prompt: `${base.slice(0, end)}\n\n${extra}${base.slice(end)}` };
+      return { prompt: withContractChecklist(`${base.slice(0, end)}\n\n${extra}${base.slice(end)}`, req.item) };
     }
     case 'proposer':
       return {
