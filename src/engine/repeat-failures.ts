@@ -14,6 +14,8 @@ function namesIn(text: string): string[] {
     let rest: string;
     if (line.startsWith('✖ ')) rest = line.slice(2);
     else if (line.startsWith('not ok ')) rest = line.slice(7);
+    else if (/^FAIL +/.test(line)) rest = line.replace(/^FAIL +/, '').replace(/ \d+(?:\.\d+)?ms$/, '');
+    else if (line.startsWith('× ') || line.startsWith('✗ ')) rest = line.slice(2).replace(/ (?:\(\d+(?:\.\d+)?ms\)|\d+(?:\.\d+)?ms)$/, '');
     else continue;
     const name = rest.trim().replace(/ \(\d+(?:\.\d+)?ms\)$/, '').trim().replaceAll('—', '-');
     if (name !== '' && !names.includes(name)) names.push(name);
@@ -55,4 +57,13 @@ export function loadRepeatedFailures(itemId: string, env: Record<string, string 
   } catch {
     return [];
   }
+}
+
+/** Puts the repeated-failure block before the "# Rules" heading that follows the item text, or at the end. */
+export function withRepeatedBlock(prompt: string, block: string, body: unknown): string {
+  if (!block) return prompt;
+  const from = typeof body === 'string' ? Math.max(0, prompt.indexOf(body) + body.length) : 0;
+  const at = prompt.indexOf('\n# Rules\n', from);
+  if (at < 0) return `${prompt}\n\n${block}`;
+  return `${prompt.slice(0, at)}\n${block}\n${prompt.slice(at)}`;
 }

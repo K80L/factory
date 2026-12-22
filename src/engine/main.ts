@@ -3,7 +3,7 @@
 import { builderPrompt, examinerPrompt, proposerPrompt, strengthenPrompt } from './prompts.ts';
 import { projectBuilderPrompt, projectExaminerPrompt, projectProposerPrompt, projectStrengthenPrompt } from './project-prompts.ts';
 import { plantedBugsBlock, withPlantedBugs } from './planted.ts';
-import { loadRepeatedFailures, repeatedFailures } from './repeat-failures.ts';
+import { loadRepeatedFailures, repeatedFailures, withRepeatedBlock } from './repeat-failures.ts';
 import { engineChangeNotes } from './pinned.ts';
 import type { TestFile } from './pinned.ts';
 import { droppedProposals } from './dropped.ts';
@@ -45,7 +45,11 @@ function answerForProject(req: any, ctx?: AnswerContext): { prompt: string } {
   const p = req.project;
   switch (req.op) {
     case 'builder':
-      return { prompt: withContractChecklist(withPlantedBugs(withLiterals(projectBuilderPrompt(p, req.item, req.previousFailure ?? undefined), req.item), plantedBugsBlock()), req.item) };
+    {
+      const base = withContractChecklist(withPlantedBugs(withLiterals(projectBuilderPrompt(p, req.item, req.previousFailure ?? undefined), req.item), plantedBugsBlock()), req.item);
+      const repeated = req.attempt >= 3 && req.item?.id ? repeatedFailures(loadRepeatedFailures(String(req.item.id))) : '';
+      return { prompt: withRepeatedBlock(base, repeated, req.item?.body) };
+    }
     case 'proposer':
       return {
         prompt: withBlock(
