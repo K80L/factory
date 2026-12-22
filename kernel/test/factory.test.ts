@@ -648,6 +648,29 @@ test('self-backlog: weak checks get one strengthening round, then merge', () => 
   assert.match(fs.readFileSync(path.join(s.root, 'holdout/001-greeter.test.ts'), 'utf8'), /one-letter name/, 'stronger checks kept');
 });
 
+test('self-backlog: strengthening never puts a test onto the passed-on-main list', () => {
+  // The weak checks have one test that passes on main ("no name fails": the program is missing).
+  // The strengthened ones bring two new tests that pass on main; neither may join the list.
+  const s = sandbox('greet', { noItems: true });
+  s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'weak,mixed' });
+  const [job] = s.db().jobs();
+  assert.equal(job.status, 'merged', job.failure ?? '');
+  assert.equal(events(s, 'calibration').length, 2, 'it was strengthened');
+  assert.ok(!fs.existsSync(path.join(s.root, 'holdout/001-greeter.passed-on-main.json')), 'the list only shrinks: nothing is on it');
+});
+
+test('self-backlog: strengthened checks that can only be re-scored on bugs already sampled are parked, not merged', () => {
+  // greet.ts has 9 places for a bug. Plant 6 the first time (a sample, not all of them): after
+  // strengthening only 3 unplanted ones remain (< 5), so the re-score would reuse seen bugs.
+  const s = sandbox('greet', { noItems: true });
+  s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'weak,good', FACTORY_MUTANTS: '6' });
+  const [job] = s.db().jobs();
+  assert.equal(job.status, 'aborted', job.failure ?? '');
+  assert.match(job.failure ?? '', /^parked: the change was too small to measure the strengthened checks on new planted bugs/);
+  const cals = events(s, 'calibration');
+  assert.equal(cals.at(-1).fresh, false);
+});
+
 test('self-backlog: checks that stay weak park the item and count toward a halt', () => {
   const s = sandbox('greet', { noItems: true });
   const r = s.run(['--until-idle'], { ...SELF, FACTORY_MAX_PROPOSALS_PER_DAY: '5', FACTORY_PROPOSAL_HALT_STREAK: '1', FAKE_PROPOSE: 'good', FAKE_EXAM: 'weak' });
@@ -688,8 +711,13 @@ test('self-backlog: invalid proposals are rejected; skip pauses proposing', () =
   assert.ok(Number(t.db().getState('propose_after')) > Date.now() + 5 * 3600_000);
 });
 
-test('regression gate: breaking a finished item is rejected', () => {
+test('regression gate: breaking a finished item is rejected, naming only the item that broke', () => {
   const s = sandbox('good,breakhello');
+  // Another finished item (merged on main by "another machine") whose checks keep passing.
+  fs.writeFileSync(path.join(s.root, 'backlog/899-ok.md'), ITEM.replace('id: 900', 'id: 899').replace('title: Hello', 'title: Fine'));
+  fs.writeFileSync(path.join(s.root, 'holdout/899-ok.test.ts'), "import { test } from 'node:test';\ntest('fine', () => {});\n");
+  execFileSync('git', ['add', '-A'], { cwd: s.root });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'Fine (backlog 899)\n\nFactory-Job: 1'], { cwd: s.root });
   // Second item whose build overwrites src/hello.ts with wrong output.
   fs.writeFileSync(path.join(s.root, 'backlog/901-other.md'), ITEM.replace('id: 900', 'id: 901').replace('title: Hello', 'title: Other'));
   fs.writeFileSync(path.join(s.root, 'holdout/901-other.test.ts'), "import { test } from 'node:test';\ntest('a', () => {});\n");
@@ -698,7 +726,19 @@ test('regression gate: breaking a finished item is rejected', () => {
   s.run(['--until-idle'], { FACTORY_MAX_ATTEMPTS: '1' });
   const jobs = s.db().jobs();
   assert.deepEqual(jobs.map((j) => [j.item_id, j.status]), [['900', 'merged'], ['901', 'failed']]);
-  assert.match(jobs[1].failure ?? '', /gate "regression" failed[\s\S]*breaks finished items \(900\)/);
+  assert.match(jobs[1].failure ?? '', /gate "regression" failed:\nthis change breaks finished items \(900\):\n## 900\n/);
+  assert.ok(!/899/.test(jobs[1].failure ?? ''), 'items whose checks still pass are not named');
+});
+
+test('red check: tests that pass on main are recorded, minus the ones that catch bugs planted in the new code', () => {
+  const s = sandbox('greet,good', { noItems: true });
+  s.run(['--until-idle'], { ...SELF, FAKE_PROPOSE: 'good', FAKE_EXAM: 'mixed' });
+  const side = JSON.parse(fs.readFileSync(path.join(s.root, 'holdout/001-greeter.passed-on-main.json'), 'utf8'));
+  // Both passed on main; the second one caught a planted bug in src/greet.ts, so it tests the item.
+  assert.deepEqual(side.tests, ['ALREADY-TRUE node is a function']);
+  const cal = events(s, 'calibration').find((c) => c.item === '001');
+  assert.ok(cal && cal.total > 0);
+  assert.equal(s.db().jobs()[0].status, 'merged', s.db().jobs()[0].failure ?? '');
 });
 
 // A minimal engine: marks its prompts so tests can tell them from the built-in ones.
@@ -774,21 +814,23 @@ test('engine gate: a job that breaks src/engine is rejected', () => {
   assert.match(job.failure ?? '', /gate "engine" failed[\s\S]*exited 3/);
 });
 
-test('engine rollback: three failures across items with a new engine pin the built-in prompts and do not count', () => {
-  const s = sandbox('badwork,badwork,badwork,badwork,good', { engine: MARK_ENGINE });
-  fs.writeFileSync(path.join(s.root, 'backlog/901-hello-again.md'), ITEM.replace('id: 900', 'id: 901').replace('title: Hello', 'title: Hello again'));
-  fs.writeFileSync(path.join(s.root, 'holdout/901-hello-again.test.ts'), HIDDEN);
+test('engine rollback: three new failures across items with a new engine pin the built-in prompts and do not count', () => {
+  // Three items, each failing once (one attempt each): three new ways of failing with the new engine.
+  const s = sandbox('badwork,badwork,badwork,good', { engine: MARK_ENGINE });
+  for (const [id, title] of [['901', 'Hello again'], ['902', 'Hello a third time']]) {
+    fs.writeFileSync(path.join(s.root, `backlog/${id}-h.md`), ITEM.replace('id: 900', `id: ${id}`).replace('title: Hello', `title: ${title}`));
+    fs.writeFileSync(path.join(s.root, `holdout/${id}-h.test.ts`), HIDDEN);
+  }
   execFileSync('git', ['add', '-A'], { cwd: s.root });
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'item 901'], { cwd: s.root });
-  const r = s.run(['--until-idle']);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'items 901 902'], { cwd: s.root });
+  const r = s.run(['--until-idle'], { FACTORY_MAX_ATTEMPTS: '1' });
   assert.equal(r.code, 0, r.out);
   const db = s.db();
   const jobs = db.jobs();
-  // Three failures on 900 alone blame the item, not the engine; the fourth (on 901) tips it.
-  assert.deepEqual(jobs.slice(0, 5).map((j) => `${j.item_id}:${j.status}`), ['900:failed', '900:aborted', '900:aborted', '901:aborted', '900:merged']);
-  assert.match(jobs[1].failure ?? '', /engine rolled back/);
+  assert.deepEqual(jobs.slice(0, 4).map((j) => `${j.item_id}:${j.status}`), ['900:aborted', '901:aborted', '902:aborted', '900:merged']);
+  assert.match(jobs[0].failure ?? '', /engine rolled back/);
   assert.equal(db.getState('engine_pinned'), 'fallback');
-  assert.match(fs.readFileSync(path.join(s.state, 'prompt-5.txt'), 'utf8'), /You are the builder/);
+  assert.match(fs.readFileSync(path.join(s.state, 'prompt-4.txt'), 'utf8'), /You are the builder/);
   assert.equal(db.recentEvents(50, undefined, 'engine_rollback').length, 1);
 });
 

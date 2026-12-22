@@ -17,7 +17,7 @@ import { config } from './config.ts';
 import { FactoryDb } from './db.ts';
 import { countedFailures, itemStatus, loadBacklog, pickNext, type BacklogItem } from './backlog.ts';
 import { authGuard, runAgent, spendCap, SPEND_CAP_REASON, type AgentResult, type RateLimitInfo } from './agent.ts';
-import { holdoutGate, prepareWorktree, runGates, type GateResult } from './gates.ts';
+import { holdoutGate, prepareWorktree, readPassedOnMain, runGates, writePassedOnMain, type GateResult } from './gates.ts';
 import { calibrate, type Calibration } from './calibrate.ts';
 import { proposeItem, rootOnMain, shouldPropose, strengthenChecks, tag, takeRequest, type Ctx, type SessionVerdict } from './selfbacklog.ts';
 import { queuedRequests } from './requests.ts';
@@ -225,11 +225,22 @@ class Factory {
   }
 
   /** Plant bugs in the build and count how many the hidden checks catch. */
-  async measure(p: Project, item: BacklogItem, dir: string, jobId: number): Promise<Calibration> {
-    const cal = await calibrate(dir, item.holdout, { max: config.mutantsPerJob, seed: jobId, base: p.main, self: p.self });
+  async measure(p: Project, item: BacklogItem, dir: string, jobId: number, shown?: Calibration): Promise<Calibration> {
+    // After strengthening, measure on bugs the examiner wasn't shown (a different sample).
+    const cal = await calibrate(dir, item.holdout, {
+      max: config.mutantsPerJob,
+      seed: shown ? jobId + 1 : jobId,
+      base: p.main,
+      self: p.self,
+      exclude: shown?.plantedKeys,
+    });
+    // Tests that passed on main are skipped in later regression runs, unless they caught a bug
+    // planted in this job's code: then they test the item's change, not older behavior (a new
+    // command's error path also "passes" on main, where the command doesn't exist yet).
+    for (const f of item.holdout) writePassedOnMain(f, readPassedOnMain(f).filter((n) => !cal.catchers.includes(n)));
     this.db.event(
       'calibration',
-      { item: itemKey(p, item), source: item.source, score: cal.score, killed: cal.killed, total: cal.total, baselineOk: cal.baselineOk, ms: cal.ms, survivors: cal.survivors.slice(0, 15), ...tag(p) },
+      { item: itemKey(p, item), source: item.source, score: cal.score, killed: cal.killed, total: cal.total, baselineOk: cal.baselineOk, ms: cal.ms, survivors: cal.survivors.slice(0, 15), ...(shown ? { after: 'strengthen', fresh: cal.fresh } : {}), ...tag(p) },
       jobId,
     );
     log(`  calibration: hidden checks caught ${cal.killed}/${cal.total} planted bugs (${Math.round(cal.score * 100)}%)`);
@@ -412,8 +423,13 @@ class Factory {
             end('limited', { failure: 'usage limit while strengthening checks' });
             return 'limited';
           }
+          let reused = false;
           if (st.verdict === 'ok') {
+            // The list of tests that passed on main only ever shrinks: a test the old checks
+            // had (or the first measurement found catching bugs) never comes back onto it.
+            const before = readPassedOnMain(item.holdout[0]);
             fs.writeFileSync(item.holdout[0], st.content!);
+            writePassedOnMain(item.holdout[0], (st.passedOnMain ?? []).filter((n) => before.includes(n) && !cal.catchers.includes(n)));
             const g = await holdoutGate(dir, item, p);
             ev('gate', { gate: 'holdout', ok: g.ok, ms: g.ms, detail: g.detail.slice(0, 2000), after: 'strengthen' });
             if (!g.ok) {
@@ -421,10 +437,19 @@ class Factory {
               end('failed', { failure: `gate "holdout" failed (strengthened checks):\n${g.detail}` });
               return 'failed';
             }
-            cal = await this.measure(p, item, dir, jobId);
+            const first = cal;
+            cal = await this.measure(p, item, dir, jobId, cal);
+            // Too few bugs left that weren't planted before, so the score reuses ones the examiner
+            // was shown. If the first run planted every possible bug, that's a full census (the
+            // checks now catch all of them), not a sample they could be tuned to. If it was a
+            // sample, the score can't lift the item over the bar: a person decides.
+            reused = !cal.fresh && !first.census;
           }
-          if (cal.score < config.minKillRate) {
-            const reason = `hidden checks catch only ${Math.round(cal.score * 100)}% of planted bugs (need ${Math.round(config.minKillRate * 100)}%)${st.reason ? `; ${st.reason.split('\n')[0]}` : ''}`;
+          if (cal.score < config.minKillRate || reused) {
+            const why = reused
+              ? `the change was too small to measure the strengthened checks on new planted bugs (they scored ${Math.round(cal.score * 100)}% on bugs the examiner had seen)`
+              : `hidden checks catch only ${Math.round(cal.score * 100)}% of planted bugs (need ${Math.round(config.minKillRate * 100)}%)`;
+            const reason = `${why}${st.reason ? `; ${st.reason.split('\n')[0]}` : ''}`;
             db.setState(`parked:${key}`, reason);
             keepAs = keep('unverified');
             ev('item_parked', { item: key, reason, ...tag(p) });

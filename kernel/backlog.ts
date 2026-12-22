@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FactoryDb, JobRow } from './db.ts';
+import { config } from './config.ts';
 
 export interface BacklogItem {
   id: string;
@@ -68,6 +69,15 @@ export function loadBacklog(backlogDir: string, holdoutDir: string): BacklogItem
   return items.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
 }
 
+/**
+ * Builds since the item's last retry that ended in a failure, including the ones an engine
+ * rollback relabeled as not counting: those still cost a build, so they count toward the cap.
+ */
+export function countedBuilds(db: FactoryDb, key: string): JobRow[] {
+  const after = Number(db.getState(`retry_after:${key}`) ?? 0);
+  return db.jobsForItem(key).filter((j) => j.id > after && (j.status === 'failed' || (j.status === 'aborted' && /^engine rolled back/.test(j.failure ?? ''))));
+}
+
 /** Failed jobs that count as attempts: those after the item's last retry (state `retry_after:<key>`, see retry.ts). */
 export function countedFailures(db: FactoryDb, key: string): JobRow[] {
   const after = Number(db.getState(`retry_after:${key}`) ?? 0);
@@ -82,6 +92,7 @@ export function itemStatus(db: FactoryDb, item: BacklogItem, maxAttempts: number
   if (jobs.some((j) => j.status === 'running')) return 'running';
   if (db.getState(`parked:${key}`)) return 'parked';
   if (countedFailures(db, key).length >= maxAttempts) return 'stuck';
+  if (countedBuilds(db, key).length >= config.maxBuilds) return 'stuck';
   if (!item.holdout.length) return 'blocked';
   return 'pending';
 }

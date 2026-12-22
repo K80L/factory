@@ -8,9 +8,10 @@
 //   gates, merge), so a bad engine can waste a job but can't weaken a check.
 // - Any engine failure (crash, timeout, bad output) falls back to the built-in
 //   prompts in kernel/prompts.ts for that call.
-// - If the last 3 builds with a new engine version all fail, the kernel pins
-//   the last engine version that produced a merge (rollback), and those 3
-//   failures don't count against the item.
+// - If, since the last merge, a new engine version comes with 3 new kinds of build
+//   failure across 2+ items (see maybeRollback), the kernel pins the last engine
+//   version that produced a merge (rollback), and those failures don't count as
+//   attempts (they still count toward the cap on builds per item).
 //
 // Protocol: `node src/engine/main.ts` reads one JSON request on stdin and
 // writes one JSON response `{ "prompt": "..." }` on stdout. Requests:
@@ -173,34 +174,61 @@ export function markEngineGood(db: FactoryDb, jobId: number): void {
   if (d?.source === 'engine' && d.commit) db.setState('engine_good', d.commit);
 }
 
+/** Where a job failed: the gate it failed at, or the first words of its failure. */
+export function failureKind(failure: string | null): string {
+  const f = (failure ?? '').replace(/^engine rolled back \(this failure doesn't count\): /, '');
+  return /^gate "(\w+)"/.exec(f)?.[1] ?? /^after rebasing onto \S+, gate "(\w+)"/.exec(f)?.[1]?.replace(/^/, 'reverify:') ?? f.split('\n')[0].slice(0, 40);
+}
+
+/** Failures that come from newer work on main, not from the build: never evidence against an engine. */
+const notTheEngine = (failure: string | null): boolean => /^(could not rebase onto|after rebasing onto)/.test(failure ?? '');
+
 /**
- * After a failed job: if the last `n` builds all failed with the same engine
- * version, and it isn't the known-good one, pin the known-good engine (or the
- * built-in prompts if there is none) and stop counting those failures.
+ * After a failed job: if, since the last merge, `n` builds across 2+ items failed with
+ * the same new engine version, in ways those items hadn't failed before, pin the
+ * known-good engine (or the built-in prompts if there is none) and stop counting those
+ * failures. A failure the item already had with another engine version (same gate) is
+ * not evidence: the item, or its checks, is the likelier cause.
  */
 export async function maybeRollback(db: FactoryDb, n = 3, root = config.root): Promise<string | null> {
-  const recent = db.db
-    .prepare(`select * from jobs where status in ('failed', 'merged') order by id desc limit ?`)
-    .all(n) as unknown as { id: number; status: string; failure: string | null; item_id: string }[];
-  if (recent.length < n || recent.some((j) => j.status !== 'failed')) return null;
-  // All on one item: the item (or its hidden checks) is the likelier problem, not the engine.
-  if (new Set(recent.map((j) => j.item_id)).size < 2) return null;
-  const versions = recent.map((j) => {
-    const e = db.recentEvents(20, j.id, 'engine').find((x) => JSON.parse(x.data).op === 'builder');
+  const versionOf = (jobId: number): string | null => {
+    const e = db.recentEvents(20, jobId, 'engine').find((x) => JSON.parse(x.data).op === 'builder');
     const d = e ? JSON.parse(e.data) : null;
     return d?.source === 'engine' ? (d.version as string) : null;
-  });
-  const v = versions[0];
-  if (!v || versions.some((x) => x !== v)) return null;
+  };
+  // The failures since the last merge, newest first.
+  const window: { id: number; status: string; failure: string | null; item_id: string }[] = [];
+  for (const j of db.db.prepare(`select * from jobs where status in ('failed', 'merged') order by id desc limit 50`).all() as unknown as typeof window) {
+    if (j.status === 'merged') break;
+    window.push(j);
+  }
+  if (!window.length) return null;
+  const v = versionOf(window[0].id);
+  if (!v) return null;
+  // Evidence: failures with this engine version that are a new way of failing for their item:
+  // the item's first failure of that kind, and not one it already had with another engine.
+  // (An item failing the same way three times is one piece of evidence, not three.)
+  // The item's own history leaves out failures an earlier rollback blamed on an engine, and
+  // failures from before a person retried the item (they fixed the cause of those).
+  const itemFailures = (item: string, before: number) => {
+    const after = Number(db.getState(`retry_after:${item}`) ?? 0);
+    return db.jobsForItem(item).filter((o) => o.id < before && o.id > after && (o.status === 'failed' || (o.status === 'aborted' && !/^engine rolled back/.test(o.failure ?? ''))));
+  };
+  const evidence = window.filter(
+    (j) => versionOf(j.id) === v && !notTheEngine(j.failure) && !itemFailures(j.item_id, j.id).some((o) => failureKind(o.failure) === failureKind(j.failure)),
+  );
+  if (evidence.length < n) return null;
+  // All on one item: the item (or its hidden checks) is the likelier problem, not the engine.
+  if (new Set(evidence.map((j) => j.item_id)).size < 2) return null;
   const good = db.getState('engine_good');
   if (good && (await treeOf(root, good)) === v) return null; // a proven engine; the items are just hard
   db.setState('engine_pinned', good ?? 'fallback');
   db.setState('engine_bad', v);
-  for (const j of recent) {
+  for (const j of evidence) {
     db.updateJob(j.id, { status: 'aborted', failure: `engine rolled back (this failure doesn't count): ${j.failure ?? ''}`.slice(0, 4000) });
   }
-  const reason = `the last ${n} builds all failed with engine ${v.slice(0, 8)}; now using ${good ? `engine from ${good.slice(0, 8)}` : 'the built-in prompts'}`;
-  db.event('engine_rollback', { bad: v, pinned: good ?? 'fallback', jobs: recent.map((j) => j.id), reason });
+  const reason = `the last ${n} new kinds of failure all came with engine ${v.slice(0, 8)}; now using ${good ? `engine from ${good.slice(0, 8)}` : 'the built-in prompts'}`;
+  db.event('engine_rollback', { bad: v, pinned: good ?? 'fallback', jobs: evidence.map((j) => j.id), reason });
   return reason;
 }
 

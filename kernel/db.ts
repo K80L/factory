@@ -114,6 +114,11 @@ export class FactoryDb {
   }
 
   recentEvents(limit = 50, jobId?: number, kind?: string, item?: string): EventRow[] {
+    if (kind !== undefined && jobId !== undefined) {
+      return this.db
+        .prepare(`select * from events where job_id = ? and kind = ? ${item !== undefined ? "and json_extract(data, '$.item') = ?" : ''} order by id desc limit ?`)
+        .all(...((item !== undefined ? [jobId, kind, item, limit] : [jobId, kind, limit]) as (string | number)[])) as unknown as EventRow[];
+    }
     if (kind !== undefined) {
       return this.db
         .prepare(`select * from events where kind = ? ${item !== undefined ? "and json_extract(data, '$.item') = ?" : ''} order by id desc limit ?`)

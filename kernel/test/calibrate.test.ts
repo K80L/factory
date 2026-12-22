@@ -69,6 +69,26 @@ test('one letter', () => assert.equal(greet('a'), 'hello a'));
   // Every line, as before, when given files without line numbers: the old code's bugs survive.
   const all = await calibrate(dir, [checks], { max: 60, seed: 1, files: ['src/shared.ts'] });
   assert.ok(all.total > cal.total && all.score < 0.5, `all lines: ${all.killed}/${all.total}`);
+  // The tests that caught a planted bug are the ones testing the job's code.
+  assert.ok(cal.catchers.length > 0 && cal.catchers.every((n) => ['greets', 'nobody', 'one letter'].includes(n)), `catchers: ${cal.catchers}`);
+  // After strengthening: no bug the first run planted is planted again, shown or not.
+  const first = await calibrate(dir, [checks], { max: 10, seed: 1, files: ['src/shared.ts'] });
+  assert.ok(first.survivorKeys.length > 0 && first.plantedKeys.length === first.total);
+  const again = await calibrate(dir, [checks], { max: 10, seed: 2, files: ['src/shared.ts'], exclude: first.plantedKeys });
+  assert.equal(again.fresh, true);
+  assert.ok(again.total > 0 && !again.plantedKeys.some((k) => first.plantedKeys.includes(k)), 'only bugs never planted before');
+  // Unchanged checks re-measured after "strengthening" don't jump to 100% on the bugs they had already caught.
+  const allOnce = await calibrate(dir, [checks], { max: 1000, seed: 1, files: ['src/shared.ts'] });
+  const unchanged = await calibrate(dir, [checks], { max: 1000, seed: 2, files: ['src/shared.ts'], exclude: allOnce.plantedKeys });
+  assert.equal(unchanged.fresh, false, 'every bug was planted already: all are reused');
+  assert.equal(unchanged.score, allOnce.score, 'same checks, same bugs, same score');
+  // Too few unseen bugs: the shown ones are used too, rather than scoring a near-empty sample.
+  const { findMutants } = await import('../mutate.ts');
+  const onNewLine = findMutants('src/shared.ts', fs.readFileSync(path.join(dir, 'src/shared.ts'), 'utf8')).filter((m) => m.line === 13);
+  const keys = onNewLine.map((m) => `${m.file}:${m.offset}:${m.to}`);
+  const small = await calibrate(dir, [checks], { max: 30, seed: 1, base: 'main', exclude: keys.slice(0, keys.length - 2) });
+  assert.equal(small.fresh, false);
+  assert.equal(small.total, onNewLine.length, 'all of them, seen ones included');
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(checks, { force: true });
 });
@@ -115,6 +135,78 @@ test('changed lines from a real repo: odd paths, a no-prefix git config, and add
     const { mutableFiles } = await import('../calibrate.ts');
     assert.ok(mutableFiles([...m.keys()]).includes('src/café.ts'), 'calibration gets the non-ASCII file too');
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hidden checks: passing tests are reported by name, and skipped tests do not run', async () => {
+  const { runHoldout, passedTests, writePassedOnMain, readPassedOnMain, pinnedFile } = await import('../gates.ts');
+  assert.deepEqual(passedTests('TAP version 13\nok 1 - a (x)\nnot ok 2 - b\n    ok 1 - inner\nok 3 - skipped one # SKIP\n1..3\n'), ['a (x)', 'inner']);
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')));
+  try {
+    const checks = path.join(dir, '042-x.test.ts');
+    fs.writeFileSync(checks, `import { test } from 'node:test';
+test('old behavior (stays)', () => {});
+test('new feature', () => { throw new Error('missing'); });
+test('other', () => {});
+`);
+    const all = await runHoldout(dir, [checks]);
+    assert.equal(all.ok, false);
+    assert.deepEqual(all.passed.sort(), ['old behavior (stays)', 'other']);
+    const some = await runHoldout(dir, [checks], undefined, undefined, ['new feature']);
+    assert.equal(some.ok, true, some.detail);
+    assert.equal(some.tests, 2);
+    writePassedOnMain(checks, ['old behavior (stays)']);
+    assert.equal(pinnedFile(checks), path.join(dir, '042-x.passed-on-main.json'));
+    assert.deepEqual(readPassedOnMain(checks), ['old behavior (stays)']);
+    writePassedOnMain(checks, []);
+    assert.ok(!fs.existsSync(pinnedFile(checks)), 'nothing to record: no file');
+    assert.deepEqual(readPassedOnMain(checks), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("regression gate: a finished item's passed-on-main tests are skipped, its other tests still count", async () => {
+  const { regressionGate, writePassedOnMain } = await import('../gates.ts');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rg-')));
+  try {
+    const checks = path.join(dir, '050-x.test.ts');
+    fs.writeFileSync(checks, `import { test } from 'node:test';
+test('frozen old text', () => { throw new Error('a later item changed this on purpose'); });
+test('its own feature', () => {});
+`);
+    const item = { id: '050', title: 'X', priority: 100, slug: 'x', file: 'x.md', body: '', source: 'factory' as const, examinerChecks: true, holdout: [checks] };
+    const before = await regressionGate(dir, [item]);
+    assert.equal(before.ok, false);
+    assert.match(before.detail, /^this change breaks finished items \(050\):/);
+    writePassedOnMain(checks, ['frozen old text']);
+    const after = await regressionGate(dir, [item]);
+    assert.equal(after.ok, true, after.detail);
+    assert.match(after.detail, /^1 checks from 1 finished items pass$/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regression gate: items its time budget never reaches are "not checked", not broken', async () => {
+  const { regressionGate } = await import('../gates.ts');
+  const { config } = await import('../config.ts');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rt-')));
+  const budget = config.gateTimeoutMs;
+  try {
+    config.gateTimeoutMs = 4000; // items aren't started with under 1 s (a quarter) left
+    const items = ['061', '062', '063', '064', '065', '066'].map((id) => {
+      const f = path.join(dir, `${id}-slow.test.ts`);
+      fs.writeFileSync(f, `import { test } from 'node:test';\ntest('slow', async () => { await new Promise((r) => setTimeout(r, 3300)); });\n`);
+      return { id, title: id, priority: 100, slug: id, file: `${id}.md`, body: '', source: 'factory' as const, examinerChecks: true, holdout: [f] };
+    });
+    const r = await regressionGate(dir, items);
+    assert.equal(r.ok, false);
+    assert.ok(!/breaks finished items/.test(r.detail), r.detail);
+    assert.match(r.detail, /^the regression gate ran out of time before checking 2 finished items \(065, 066\); they are not known to be broken$/);
+  } finally {
+    config.gateTimeoutMs = budget;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

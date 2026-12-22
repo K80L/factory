@@ -62,6 +62,8 @@ export const config = {
   effort: env.FACTORY_EFFORT || undefined, // low | medium | high | xhigh | max; unset = Claude Code's default
 
   maxAttempts: num('FACTORY_MAX_ATTEMPTS', 3),
+  // Builds per item, also counting failures an engine rollback stopped counting as attempts.
+  maxBuilds: num('FACTORY_MAX_BUILDS', 6),
   sessionTimeoutMs: num('FACTORY_SESSION_TIMEOUT_MIN', 45) * 60_000,
   gateTimeoutMs: num('FACTORY_GATE_TIMEOUT_MIN', 5) * 60_000,
   idlePollMs: num('FACTORY_IDLE_POLL_MIN', 5) * 60_000,

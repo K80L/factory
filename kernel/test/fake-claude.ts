@@ -139,7 +139,12 @@ test('a', () => {}); test('b', () => {}); test('c', () => {});
     result('the session failed', true);
     process.exit(0);
   }
-  const body = { good: strong, weak, green, none: '' }[scenario] ?? strong;
+  // mixed: the strong checks plus one test that already passes on main (it checks nothing new).
+  // One that passes on main only because src/greet.ts doesn't exist yet, and catches bugs in it.
+  const mixed = strong + `test('ALREADY-TRUE node is a function', () => { assert.equal(typeof process.execPath, 'string'); });
+test('VACUOUS fails or greets exactly', () => { const r = run('bob'); assert.ok(r.status !== 0 || r.stdout === 'hello, bob\\n'); });
+`;
+  const body = { good: strong, weak, green, mixed, none: '' }[scenario] ?? strong;
   if (outPath && scenario !== 'none') write(outPath, body);
   result('wrote checks');
   process.exit(0);

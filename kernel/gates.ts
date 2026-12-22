@@ -166,10 +166,97 @@ export interface HoldoutRun {
   fail: number;
   timedOut: boolean;
   detail: string; // redacted: no hidden source locations
+  passed: string[]; // tests (not suites) that passed, by a name only they have (see testResults)
+  failed: string[]; // tests (not suites) that failed
 }
 
+/**
+ * The tests (leaves, not describe() suites) a TAP report lists, by outcome. A test that
+ * fails in its own body counts as failed even when it has subtests.
+ *
+ * A name goes into `passed` only if a skip by that name (see skipPattern) would skip
+ * exactly that test: Node matches a test's own name, its suites' names, and its full name
+ * (suites and test joined by spaces). So names that two rows share, or that equal some
+ * row's full name, are left out. So are names with a backslash in their TAP form: TAP
+ * writes a newline and a literal backslash-n the same way, so they can't be decoded.
+ */
+export function testResults(tap: string): { passed: string[]; failed: string[] } {
+  type Row = { name: string; raw: string; ok: boolean; depth: number; suite: boolean; full: string; ownFailure: boolean };
+  const rows: Row[] = [];
+  const stack: string[] = []; // "# Subtest:" names by depth: the suites a result line belongs to
+  const lines = tap.split('\n');
+  let lastDepth = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const sub = /^( *)# Subtest: (.*)$/.exec(l);
+    if (sub) {
+      const d = Math.floor(sub[1].length / 4);
+      stack.length = d;
+      stack[d] = sub[2];
+      continue;
+    }
+    const m = /^( *)(not ok|ok) \d+ - (.*)$/.exec(l);
+    if (!m) continue;
+    const depth = Math.floor(m[1].length / 4);
+    const raw = m[3];
+    const suite = lastDepth > depth;
+    lastDepth = depth;
+    if (/ # (SKIP|TODO)\b/i.test(raw)) continue;
+    const name = raw.replace(/\\#/g, '#');
+    const ok = m[2] === 'ok';
+    // A failed parent's YAML says 'subtestsFailed' when only its children failed.
+    let ownFailure = !ok;
+    if (!ok && suite) {
+      for (let k = i + 1; k < lines.length && !/^ *(not ok|ok) \d+ - |^ *# Subtest: /.test(lines[k]); k++) {
+        if (/failureType: 'subtestsFailed'/.test(lines[k])) ownFailure = false;
+      }
+    }
+    const full = [...stack.slice(0, depth).map((n) => n.replace(/\\#/g, '#')), name].join(' ');
+    rows.push({ name, raw, ok, depth, suite, full, ownFailure });
+  }
+  const seen = new Map<string, number>();
+  for (const r of rows) {
+    seen.set(r.name, (seen.get(r.name) ?? 0) + 1);
+    if (r.full !== r.name) seen.set(r.full, (seen.get(r.full) ?? 0) + 1);
+  }
+  return {
+    passed: rows.filter((r) => r.ok && !r.suite && !r.raw.replace(/\\#/g, '').includes('\\') && seen.get(r.name) === 1).map((r) => r.name),
+    failed: rows.filter((r) => !r.ok && (!r.suite || r.ownFailure)).map((r) => r.name),
+  };
+}
+
+/** Names of the tests a TAP report marks as passing (see testResults). */
+export const passedTests = (tap: string): string[] => testResults(tap).passed;
+
+/**
+ * Tests of an item's hidden checks that already passed on main when they were accepted
+ * (the red check). They check behavior that existed before the item, so later items may
+ * change it: the regression gate skips them. Stored next to the checks.
+ */
+export const pinnedFile = (checks: string): string => {
+  if (!checks.endsWith('.test.ts')) throw new Error(`not a hidden-check file: ${checks}`);
+  return checks.slice(0, -'.test.ts'.length) + '.passed-on-main.json';
+};
+
+export function readPassedOnMain(checks: string): string[] {
+  try {
+    const v = JSON.parse(fs.readFileSync(pinnedFile(checks), 'utf8'));
+    return Array.isArray(v.tests) ? v.tests.filter((t: unknown) => typeof t === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writePassedOnMain(checks: string, tests: string[]): void {
+  const f = pinnedFile(checks);
+  if (tests.length) fs.writeFileSync(f, JSON.stringify({ tests, note: 'these tests passed on main before the item existed; the regression gate skips them' }, null, 2) + '\n');
+  else fs.rmSync(f, { force: true });
+}
+
+const skipPattern = (names: string[]): string => `^(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`;
+
 /** Run hidden checks (copied to a scratch dir) against the code in `subject`, jailed. */
-export async function runHoldout(subject: string, files: string[], timeoutMs = config.gateTimeoutMs, p: Project = selfProject()): Promise<HoldoutRun> {
+export async function runHoldout(subject: string, files: string[], timeoutMs = config.gateTimeoutMs, p: Project = selfProject(), skip: string[] = []): Promise<HoldoutRun> {
   const scratch = makeScratch();
   const hidden = path.join(scratch, 'hidden');
   const tap = path.join(scratch, 'result.tap');
@@ -184,7 +271,11 @@ export async function runHoldout(subject: string, files: string[], timeoutMs = c
     // must have nowhere to leave a copy of them that outlives this run.
     const r = await runJailed(
       process.execPath,
-      ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`, ...copies],
+      [
+        '--test', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`,
+        ...(skip.length ? [`--test-skip-pattern=${skipPattern(skip)}`] : []),
+        ...copies,
+      ],
       {
         work: subject,
         scratch,
@@ -202,6 +293,7 @@ export async function runHoldout(subject: string, files: string[], timeoutMs = c
       fail: count('fail'),
       timedOut: r.timedOut,
       detail: r.timedOut ? 'hidden checks timed out' : tail(out, 3000),
+      ...testResults(tapText),
     };
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -215,16 +307,54 @@ export async function holdoutGate(dir: string, item: BacklogItem, p: Project = s
   return { gate: 'holdout', ok: r.ok, detail: r.detail, ms: Date.now() - t };
 }
 
+const REGRESSION_PARALLEL = 4;
+/** An item isn't started with less than this left of the gate's budget: it would only time out. */
+const minRunMs = (budget: number): number => Math.min(30_000, budget / 4);
+
 /** Hidden checks of items already merged must keep passing: the code is shared. */
 export async function regressionGate(dir: string, done: BacklogItem[], p: Project = selfProject()): Promise<GateResult> {
   const t = Date.now();
-  const files = done.flatMap((i) => i.holdout);
-  if (!files.length) return { gate: 'regression', ok: true, detail: 'no finished items yet', ms: 0 };
-  const r = await runHoldout(dir, files, config.gateTimeoutMs, p);
+  const withChecks = done.filter((i) => i.holdout.length);
+  if (!withChecks.length) return { gate: 'regression', ok: true, detail: 'no finished items yet', ms: 0 };
+  // One run per item: a failure names the items whose checks broke, and each item's
+  // passed-on-main tests are skipped without touching another item's tests of the same name.
+  // One time budget for the whole gate, as when all items ran in one process: a change that
+  // makes every check hang must not cost a full timeout per finished item. A few items run at
+  // once; an item isn't started with less than MIN_RUN_MS left (it would only time out).
+  const deadline = t + config.gateTimeoutMs;
+  const minRun = minRunMs(config.gateTimeoutMs);
+  let tests = 0;
+  const broken: { id: string; detail: string }[] = [];
+  const notRun: string[] = [];
+  const queue = [...withChecks];
+  const worker = async () => {
+    for (let i = queue.shift(); i; i = queue.shift()) {
+      const left = deadline - Date.now();
+      if (left < minRun) {
+        notRun.push(i.id);
+        continue;
+      }
+      const r = await runHoldout(dir, i.holdout, left, p, i.holdout.flatMap(readPassedOnMain));
+      tests += r.tests;
+      if (!r.ok) broken.push({ id: i.id, detail: r.detail });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(REGRESSION_PARALLEL, withChecks.length) }, worker));
+  const order = (ids: string[]) => withChecks.map((i) => i.id).filter((id) => ids.includes(id));
+  broken.sort((a, b) => withChecks.findIndex((i) => i.id === a.id) - withChecks.findIndex((i) => i.id === b.id));
+  const per = Math.max(600, Math.floor(3000 / Math.max(1, broken.length)));
+  const skipped = notRun.length
+    ? `the regression gate ran out of time before checking ${notRun.length === 1 ? `finished item ${notRun[0]}; it is` : `${notRun.length} finished items (${order(notRun).join(', ')}); they are`} not known to be broken`
+    : '';
   return {
     gate: 'regression',
-    ok: r.ok,
-    detail: r.ok ? `${r.tests} checks from ${done.length} finished items pass` : `this change breaks finished items (${done.map((i) => i.id).join(', ')}):\n${r.detail}`,
+    ok: !broken.length && !notRun.length,
+    detail: !broken.length && !notRun.length
+      ? `${tests} checks from ${withChecks.length} finished items pass`
+      : [
+          ...(broken.length ? [`this change breaks finished items (${broken.map((b) => b.id).join(', ')}):\n` + broken.map((b) => `## ${b.id}\n${tail(b.detail, per)}`).join('\n\n')] : []),
+          ...(skipped ? [skipped] : []),
+        ].join('\n\n'),
     ms: Date.now() - t,
   };
 }

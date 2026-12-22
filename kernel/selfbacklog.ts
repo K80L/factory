@@ -14,7 +14,7 @@ import { config } from './config.ts';
 import type { FactoryDb } from './db.ts';
 import { itemStatus, loadBacklog, nextItemId, type BacklogItem } from './backlog.ts';
 import { authGuard, runAgent, type AgentResult } from './agent.ts';
-import { prepareWorktree, runHoldout, runProjectCommand } from './gates.ts';
+import { prepareWorktree, runHoldout, runProjectCommand, writePassedOnMain } from './gates.ts';
 import { itemKey, projectBrief, selfProject, stateKey, type Project } from './project.ts';
 import { makeScratch } from './jail.ts';
 import { commitFileOnMain, createDetachedWorktree, git, removeDetachedWorktree } from './git.ts';
@@ -124,6 +124,7 @@ interface CheckValidation {
   reason: string;
   tests: number;
   fail: number;
+  passedOnMain: string[]; // tests that pass before the feature exists (they check existing behavior)
 }
 
 /** Hidden checks must load, have enough cases, and fail on a clean checkout of main. */
@@ -138,12 +139,12 @@ async function redCheck(p: Project, content: string, fileName: string): Promise<
     // Without dependencies the checks would fail for the wrong reason.
     if (p.setup) {
       const s = await runProjectCommand(p, dir, p.setup, config.setupTimeoutMs);
-      if (!s.ok) return { ok: false, reason: `the project's setup command failed on main, so the checks can't be judged:\n${s.out.slice(-1500)}`, tests: 0, fail: 0 };
+      if (!s.ok) return { ok: false, reason: `the project's setup command failed on main, so the checks can't be judged:\n${s.out.slice(-1500)}`, tests: 0, fail: 0, passedOnMain: [] };
     }
     const r = await runHoldout(dir, [file], 120_000, p);
-    if (r.tests < 3) return { ok: false, reason: `only ${r.tests} test case(s) ran (the file may not load). Output:\n${r.detail}`, tests: r.tests, fail: r.fail };
-    if (r.ok || r.fail === 0) return { ok: false, reason: 'the checks PASS on current main, where the feature does not exist yet, so they test nothing', tests: r.tests, fail: r.fail };
-    return { ok: true, reason: '', tests: r.tests, fail: r.fail };
+    if (r.tests < 3) return { ok: false, reason: `only ${r.tests} test case(s) ran (the file may not load). Output:\n${r.detail}`, tests: r.tests, fail: r.fail, passedOnMain: r.passed };
+    if (r.ok || r.fail === 0) return { ok: false, reason: 'the checks PASS on current main, where the feature does not exist yet, so they test nothing', tests: r.tests, fail: r.fail, passedOnMain: r.passed };
+    return { ok: true, reason: '', tests: r.tests, fail: r.fail, passedOnMain: r.passed };
   } finally {
     await removeDetachedWorktree(p.root, dir);
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -332,6 +333,7 @@ export async function examineAndAdd(
   db.setState('phase', 'examining');
   let feedback = '';
   let accepted: string | undefined;
+  let passedOnMain: string[] = [];
   for (let round = 1; round <= 2 && !accepted; round++) {
     const res = await runExaminer(
       ctx,
@@ -355,13 +357,16 @@ export async function examineAndAdd(
     }
     const v = await redCheck(p, res.content!, checksName);
     db.event('exam', { id, round, ok: v.ok, tests: v.tests, fail: v.fail, reason: v.reason.slice(0, 500), ...(requested ? { request: true } : {}), ...tag(p) });
-    if (v.ok) accepted = res.content;
-    else feedback = v.reason;
+    if (v.ok) {
+      accepted = res.content;
+      passedOnMain = v.passedOnMain;
+    } else feedback = v.reason;
   }
   if (!accepted) return dropped('examiner could not produce valid checks');
 
   fs.mkdirSync(p.holdoutDir, { recursive: true });
   fs.writeFileSync(path.join(p.holdoutDir, checksName), accepted);
+  writePassedOnMain(path.join(p.holdoutDir, checksName), passedOnMain);
   if (p.self) {
     const rel = `backlog/${id}-${slug}.md`;
     fs.writeFileSync(path.join(config.root, rel), itemText);
@@ -441,7 +446,7 @@ export async function strengthenChecks(
   builderDir: string,
   cal: Calibration,
   jobId: number,
-): Promise<{ verdict: SessionVerdict | 'invalid'; content?: string; reason?: string }> {
+): Promise<{ verdict: SessionVerdict | 'invalid'; content?: string; reason?: string; passedOnMain?: string[] }> {
   const checksFile = item.holdout[0];
   const current = fs.readFileSync(checksFile, 'utf8');
   const itemText = fs.readFileSync(item.file, 'utf8');
@@ -470,7 +475,7 @@ export async function strengthenChecks(
   const v = await redCheck(p, res.content!, path.basename(checksFile));
   ctx.db.event('exam', { id: item.id, round: 'strengthen', ok: v.ok, tests: v.tests, fail: v.fail, reason: v.reason.slice(0, 500), ...tag(p) }, jobId);
   if (!v.ok) return { verdict: 'invalid', reason: v.reason };
-  return { verdict: 'ok', content: res.content };
+  return { verdict: 'ok', content: res.content, passedOnMain: v.passedOnMain };
 }
 
 /** Is the root checkout on main? (Proposals commit there.) */

@@ -87,7 +87,7 @@ stateDiagram-v2
 - **pending:** waiting to be built. The loop takes pending items by priority, then id; items you request with `npm run add` have a higher priority than the factory's own.
 - **running:** a builder session or its checks are in progress.
 - **done:** merged into `main`, on this machine or another (the factory reads `main`'s history to know).
-- **stuck:** 3 builds failed. Retrying unchanged would fail the same way, so a person has to look.
+- **stuck:** 3 builds failed, or 6 in all counting ones an engine rollback excused. Retrying unchanged would fail the same way, so a person has to look.
 - **parked:** the build passed, but its hidden checks caught too few planted bugs to trust it. The work is kept on an `unverified/job-N` branch.
 - **blocked:** it has no hidden checks, so it's never built.
 
@@ -105,7 +105,7 @@ The first one that fails ends the attempt, and its output becomes the "previous 
 | **tests** | do the repository's own tests pass? | any test, old or new, fails |
 | **engine** | if the engine changed, does it still answer? | the new engine can't produce valid prompts for sample requests |
 | **holdout** | does it do what this item asked? | the item's own hidden checks fail |
-| **regression** | does everything that worked before still work? | the hidden checks of any item already merged fail |
+| **regression** | does everything that worked before still work? | the hidden checks of any item already merged fail (each item runs on its own, a few at a time, under one shared time budget; the failure names only the items that broke) |
 
 Then come the planted bugs (below).
 Before merging, the work is rebased onto the latest `main` and the gates run again ("reverify"), then `main` is fast-forwarded.
@@ -118,6 +118,9 @@ They're what makes "no human approves anything" possible: the builder must satis
 
 The **red check** runs new hidden checks on today's `main` before the item is accepted.
 They must fail there, because the feature doesn't exist yet; checks that already pass test nothing.
+A single test that does pass on `main` may be checking behavior that existed before the item, so it's recorded next to the checks (`NNN-name.passed-on-main.json`).
+If it later catches one of the bugs planted in the item's own code, it's testing the item after all (a new command's error path also "passes" on `main`, where the command is missing), and it's taken off the list.
+The regression gate skips the tests left on the list: later items may change that older behavior on purpose.
 
 **Planting bugs** (calibration) tests the tests.
 After a build passes the gates, the kernel makes up to 30 small deliberate mistakes on the source lines the job added or changed: it flips a comparison, changes a number by one, alters a string.
@@ -126,12 +129,14 @@ It reruns the hidden checks on each mutated copy.
 The share of mistakes the checks catch is the **kill rate**.
 For items whose checks the examiner wrote, it must be at least 70%; otherwise broken code could pass them.
 Below that, the examiner gets one **strengthening** round, shown the mistakes its checks missed.
+The stronger checks are then scored on mistakes that weren't planted the first time, so they can't pass on the ones they were shown, or on the ones the old checks already caught.
+When the change is too small for 5 new mistakes, all of them are used again, but only if the first measurement already planted every possible one (then the score is a full count, not a sample); otherwise the item is parked for a person.
 If the checks are still too weak, the item is parked.
 
 ## When things go wrong
 
 - **Proposal halt:** if the last 3 items the factory wrote itself ended stuck or parked, it stops proposing until you reset it (`--reset-proposals`) or retry them. Writing more items would only add more failures.
-- **Engine rollback:** if builds keep failing after the factory changed its engine, the kernel goes back to the last engine version that produced a merge.
+- **Engine rollback:** if, since the last merge, 3 builds across 2 or more items failed with the same new engine version, each in a way that item hadn't failed before, the kernel goes back to the last engine version that produced a merge.
 - **Usage and spend:** on a subscription, the factory pauses at 80% of a usage window. On an API key (opt-in), it stops for the day at a dollar cap (`FACTORY_MAX_USD_PER_DAY`, $100 by default).
 - **Hard stop:** repeated errors or the billing guard write `.factory/STOP`; the factory won't start again until you delete it.
 

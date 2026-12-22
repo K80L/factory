@@ -2,7 +2,7 @@
 // and every build attempt with why it failed. Read-only: the database, the backlog file, and git.
 import { execFileSync } from 'node:child_process';
 import { config } from './config.ts';
-import { itemStatus, countedFailures } from './backlog.ts';
+import { itemStatus, countedBuilds, countedFailures } from './backlog.ts';
 import type { BacklogItem, ItemStatus } from './backlog.ts';
 import type { FactoryDb, EventRow, JobRow } from './db.ts';
 
@@ -193,7 +193,12 @@ export function buildItem(db: FactoryDb, items: BacklogItem[], id: string, root 
       break;
     }
     case 'stuck':
-      headline = `Stuck: ${plural(counted.size, 'build')} failed (the limit is ${config.maxAttempts}). The last one stopped at ${lastFail?.reached ?? 'an unknown step'}. Fix the cause, then run npm run retry -- ${id}.`;
+      headline = counted.size >= config.maxAttempts
+        ? `Stuck: ${plural(counted.size, 'build')} failed (the limit is ${config.maxAttempts}). The last one stopped at ${lastFail?.reached ?? 'an unknown step'}. Fix the cause, then run npm run retry -- ${id}.`
+        : (() => {
+            const builds = countedBuilds(db, id).length;
+            return `Stuck: ${plural(builds, 'build')} failed in all (the limit is ${config.maxBuilds}), counting ${builds - counted.size} that an engine rollback stopped counting as attempts. Fix the cause, then run npm run retry -- ${id}.`;
+          })();
       break;
     case 'parked':
       headline = `Parked: ${db.getState(`parked:${id}`)}. Strengthen its hidden checks, then run npm run retry -- ${id}.`;

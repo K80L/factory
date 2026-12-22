@@ -110,8 +110,14 @@ export async function scorecard(db: FactoryDb, projects: Project[] = allProjects
     detail: counts.length ? counts.map((c) => `${c.p.name} ${c.n} merged (${c.p.stack || 'stack unknown'})`).join('; ') : 'no projects added yet',
   });
 
-  // 2. First-try merges over the last 20 first attempts that finished.
-  const firsts = jobs.filter((j) => j.attempt === 1 && (j.status === 'merged' || j.status === 'failed' || (j.status === 'aborted' && /^parked:/.test(j.failure ?? '')))).slice(-20);
+  // 2. First-try merges: each item's first build that finished (merged, failed, parked or
+  // rolled back; usage limits, API errors and interruptions aren't the build's fault),
+  // over the last 20 items.
+  const finishedBuild = (j: JobRow) =>
+    j.status === 'merged' || j.status === 'failed' || (j.status === 'aborted' && /^(parked:|engine rolled back)/.test(j.failure ?? ''));
+  const firstOf = new Map<string, JobRow>();
+  for (const j of jobs) if (finishedBuild(j) && !firstOf.has(j.item_id)) firstOf.set(j.item_id, j);
+  const firsts = [...firstOf.values()].sort((a, b) => a.id - b.id).slice(-20);
   const firstOk = firsts.filter((j) => j.status === 'merged').length;
   const otherFirsts = firsts.filter((j) => splitKey(j.item_id).project !== 'factory');
   criteria.push({
@@ -123,23 +129,29 @@ export async function scorecard(db: FactoryDb, projects: Project[] = allProjects
     detail: `${otherFirsts.filter((j) => j.status === 'merged').length} of ${otherFirsts.length} on other projects${firsts.length < 10 ? '; needs 10+ items' : ''}`,
   });
 
-  // 3. Items that ended stuck or parked, of items that finished.
-  let done = 0;
+  // 3. Items that got stuck or parked at any point, of items that finished. An item a person
+  // retried counts even if it merged later: the retry was the rescue.
+  const rescued = new Set<string>();
+  for (const e of db.recentEvents(100_000, undefined, 'item_retried')) rescued.add(String(JSON.parse(e.data).item));
+  for (const e of db.recentEvents(100_000, undefined, 'item_parked')) rescued.add(String(JSON.parse(e.data).item));
+  let finished = 0;
   let bad = 0;
   for (const p of projects) {
     for (const i of loadBacklog(p.backlogDir, p.holdoutDir)) {
-      const st = itemStatus(db, i, config.maxAttempts, itemKey(p, i));
-      if (st === 'done') done++;
-      else if (st === 'stuck' || st === 'parked') bad++;
+      const key = itemKey(p, i);
+      const st = itemStatus(db, i, config.maxAttempts, key);
+      if (st !== 'done' && st !== 'stuck' && st !== 'parked' && !rescued.has(key)) continue;
+      finished++;
+      if (st === 'stuck' || st === 'parked' || rescued.has(key)) bad++;
     }
   }
-  const finished = done + bad;
   criteria.push({
     id: 'stuck_parked',
-    label: 'Items that ended stuck or parked',
+    label: 'Items that got stuck or parked, ever',
     target: '≤ 15% of finished items',
     value: finished ? `${bad} of ${finished} (${pct(bad / finished)})` : 'no data',
     pass: finished >= 10 && bad / finished <= 0.15,
+    detail: 'counts items a person had to retry, even after they merged',
   });
 
   // 4. Strength of hidden checks: median of each item's latest calibration.
@@ -183,6 +195,16 @@ export async function scorecard(db: FactoryDb, projects: Project[] = allProjects
     label: 'Merged items per 10% of weekly usage',
     target: 'measured',
     value: used && used > 0 ? `${((mergedWeek / used) * 0.1).toFixed(1)} (${mergedWeek} merged, ${pct(used)} of the week used)` : 'no data',
+    pass: null,
+  });
+
+  // Human rescues per merge over the last week (measured, not part of the bar yet).
+  const retries = db.recentEvents(100_000, undefined, 'item_retried').filter((e) => e.ts >= now - WEEK).length;
+  criteria.push({
+    id: 'rescues',
+    label: 'Human retries per merged item, last 7 days',
+    target: 'measured (lower is more unattended)',
+    value: mergedWeek ? `${(retries / mergedWeek).toFixed(2)} (${retries} retries, ${mergedWeek} merged)` : `${retries} retries, nothing merged`,
     pass: null,
   });
 

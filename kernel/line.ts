@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import { config } from './config.ts';
 import type { EventRow, FactoryDb, JobRow } from './db.ts';
-import { itemStatus, type BacklogItem, type ItemStatus } from './backlog.ts';
+import { countedBuilds, itemStatus, type BacklogItem, type ItemStatus } from './backlog.ts';
 import { shouldPropose } from './selfbacklog.ts';
 import { spentToday } from './agent.ts';
 import { queuedRequests } from './requests.ts';
@@ -325,7 +325,7 @@ export function buildLine(db: FactoryDb, items: BacklogItem[], opts: { now?: num
   else if (factory.state === 'stopped') needsYou.push({ level: 'info', text: 'Factory is not running. Start it with npm run factory.' });
   if (factory.state === 'paused') needsYou.push({ level: 'info', text: `Paused until ${new Date(factory.pausedUntil!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: ${factory.reason}` });
   for (const i of lineItems) {
-    if (i.status === 'stuck') needsYou.push({ level: 'warn', text: `${i.id} "${i.title}" is stuck after ${i.attempts} tries: ${i.note}` });
+    if (i.status === 'stuck') needsYou.push({ level: 'warn', text: `${i.id} "${i.title}" is stuck after ${i.attempts >= config.maxAttempts ? `${i.attempts} tries` : `${countedBuilds(db, i.id).length} builds`}: ${i.note}` });
     if (i.status === 'parked') needsYou.push({ level: 'warn', text: `${i.id} "${i.title}" is parked: ${i.note}` });
     if (i.status === 'blocked') needsYou.push({ level: 'warn', text: `${i.id} "${i.title}" has no hidden checks, so it won't be built.` });
   }

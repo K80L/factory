@@ -85,7 +85,7 @@ Guards on the loop itself:
 
 ### Unsticking an item
 
-An item is **stuck** after 3 failed builds (`FACTORY_MAX_ATTEMPTS`), and **parked** when its checks stay weak.
+An item is **stuck** after 3 failed builds (`FACTORY_MAX_ATTEMPTS`) or 6 builds in all (`FACTORY_MAX_BUILDS`, which also counts failures an engine rollback stopped counting), and **parked** when its checks stay weak.
 Retrying it unchanged usually pays for the same failure again, so first find out why: `npm run status`, then `npm run status -- --job N` for one job's history.
 Fix the cause: the item's text in `backlog/`, its hidden checks, or the kernel.
 Then give it fresh attempts:
@@ -214,6 +214,7 @@ FACTORY_API_KEY_HELPER=/path/to/key-helper npm run factory
 | `FACTORY_API_KEY_HELPER` | unset | opt-in: bill sessions through this `apiKeyHelper` command instead of the subscription |
 | `FACTORY_MAX_USD_PER_DAY` | `100` | with an API key, pause until midnight once the day's sessions cost this much |
 | `FACTORY_MAX_ATTEMPTS` | `3` | failed attempts before an item is `stuck` |
+| `FACTORY_MAX_BUILDS` | `6` | failed builds in all before an item is `stuck`, including ones an engine rollback stopped counting |
 | `FACTORY_SESSION_TIMEOUT_MIN` | `45` | kill a builder session after this long |
 | `FACTORY_WORK_DIR` | `~/.factory/work/<repo>` | where job worktrees go (other projects use its sibling `<name>/`) |
 | `FACTORY_PRIVATE_DIR` | `private/` | the private repo (hidden checks, projects) |

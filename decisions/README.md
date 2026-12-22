@@ -36,3 +36,6 @@ Keep entries short, and update an entry's Decision if we later change course, ra
 | [005](005-item-ids-never-reused.md) | 2026-12-19 | Item ids are never reused |
 | [006](006-kernel-rules-on-every-prompt.md) | 2026-12-21 | The kernel adds its scope rules to every examiner and proposer prompt |
 | [007](007-plant-bugs-in-changed-lines.md) | 2026-12-21 | Plant bugs only on the lines a job changed |
+| [008](008-regression-per-item-and-passed-on-main.md) | 2026-12-21 | The regression gate runs each item on its own, and skips tests that passed on main |
+| [009](009-rollback-only-on-new-failures.md) | 2026-12-21 | Roll back the engine only on new ways of failing |
+| [010](010-strengthened-checks-scored-on-unseen-bugs.md) | 2026-12-21 | Strengthened checks are scored on bugs the examiner wasn't shown |
