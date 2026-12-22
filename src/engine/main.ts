@@ -18,6 +18,7 @@ import { frozenClaims } from './frozen.ts';
 import { withLiterals } from './literals.ts';
 import { contractSizeGuide } from './size-guide.ts';
 import { hotFiles } from './hot-files.ts';
+import { repeatedTitles } from './repeats.ts';
 import { withoutNullFields } from './null-fields.ts';
 import { siblingFilterBlock } from './sibling-filters.ts';
 import { failingClauses } from './failing-clauses.ts';
@@ -131,6 +132,11 @@ function sizeSection(req: any): string {
   }
 }
 
+function repeatsSection(req: any): string {
+  const block = repeatedTitles(req.items);
+  return block ? `\n\n${block}` : '';
+}
+
 export function answer(rawReq: any, ctx?: AnswerContext): { prompt: string } {
   const req = withoutNullFields(rawReq);
   if (req?.project) return answerForProject(req, ctx);
@@ -154,7 +160,7 @@ export function answer(rawReq: any, ctx?: AnswerContext): { prompt: string } {
         prompt: withBlock(
           proposerPrompt(req.charter, req.items, req.snapshotDb),
           droppedProposals(ctx?.events ?? [], (req.items ?? []).map((i: any) => i.id)),
-        ) + frozenSection(req, ctx) + sizeSection(req) + scorecardBlock(req.scorecard),
+        ) + frozenSection(req, ctx) + sizeSection(req) + repeatsSection(req) + scorecardBlock(req.scorecard),
       };
     case 'examiner':
       return { prompt: withLessons(examinerPrompt(req.itemText, req.outPath), req.itemText, ctx) + (req.feedback ? `\n\n# Your previous attempt was rejected\n${req.feedback}` : '') };
