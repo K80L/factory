@@ -1,11 +1,12 @@
 // Usage breakdown: sessions, turns and API-equivalent cost by role, item and tool.
-// node src/usage.ts --db <path> [--since <date>] [--json]
+// node src/usage.ts --db <path> [--since <date>] [--project <name>] [--json]
 
 import fs from 'node:fs';
 import { FactoryDb } from '../kernel/db.ts';
 import { parseSince } from './report.ts';
+import { projectOf } from './project-of.ts';
 
-const USAGE = 'usage: node src/usage.ts --db <path> [--since <date>] [--json]';
+const USAGE = 'usage: node src/usage.ts --db <path> [--since <date>] [--project <name>] [--json]';
 
 export interface UsageEvent {
   ts: number;
@@ -45,7 +46,13 @@ function itemOf(jobId: number | null, jobItems: Map<number, string>): string | u
   return jobItems.get(jobId) ?? '?';
 }
 
-export function summarizeUsage(sessions: UsageEvent[], tools: UsageEvent[], jobItems: Map<number, string>): UsageSummary {
+export function summarizeUsage(sessions: UsageEvent[], tools: UsageEvent[], jobItems: Map<number, string>, project?: string): UsageSummary {
+  if (project !== undefined) {
+    const mine = (ev: UsageEvent): boolean =>
+      (ev.job_id === null ? 'factory' : projectOf(jobItems.get(ev.job_id) ?? '?')) === project;
+    sessions = sessions.filter(mine);
+    tools = tools.filter(mine);
+  }
   let turns = 0;
   let cost = 0;
   const roles = new Map<string, RoleUsage>();
@@ -111,9 +118,10 @@ function table(heading: string, columns: string[], rows: (string | number)[][]):
   ];
 }
 
-export function renderText(s: UsageSummary): string {
+export function renderText(s: UsageSummary, project?: string): string {
   const lines = [
     '# Usage',
+    ...(project === undefined ? [] : [`Project: ${project}`]),
     `Sessions: ${s.sessions}, turns: ${s.turns}, cost: ${dollars(s.cost_usd)}`,
     ...table('## By role', ['role', 'sessions', 'turns', 'max turns', 'cost'],
       s.byRole.map((r) => [r.role, r.sessions, r.turns, r.maxTurns, dollars(r.cost_usd)])),
@@ -124,24 +132,26 @@ export function renderText(s: UsageSummary): string {
   return `${lines.join('\n')}\n`;
 }
 
-export function parseArgs(args: string[]): { db: string; since?: number; json: boolean } {
+export function parseArgs(args: string[]): { db: string; since?: number; json: boolean; project?: string } {
   let db: string | undefined;
   let since: number | undefined;
   let json = false;
+  let project: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === '--json') {
       json = true;
       continue;
     }
-    if (flag !== '--db' && flag !== '--since') throw new Error(`unknown argument: ${flag}`);
+    if (flag !== '--db' && flag !== '--since' && flag !== '--project') throw new Error(`unknown argument: ${flag}`);
     const value = args[++i];
     if (value === undefined || value === '' || value.startsWith('--')) throw new Error(`${flag} needs a value`);
     if (flag === '--db') db = value;
+    else if (flag === '--project') project = value;
     else since = parseSince(value);
   }
   if (db === undefined) throw new Error('--db is required');
-  return { db, since, json };
+  return { db, since, json, project };
 }
 
 function hasTable(db: FactoryDb, name: string): boolean {
@@ -160,14 +170,14 @@ function readEvents(db: FactoryDb, kind: string, since: number): UsageEvent[] {
 function main(args: string[]): number {
   let out: string;
   try {
-    const { db: file, since, json } = parseArgs(args);
+    const { db: file, since, json, project } = parseArgs(args);
     if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`database not found: ${file}`);
     const db = new FactoryDb(file, { readOnly: true });
     try {
       const from = since ?? Number.MIN_SAFE_INTEGER;
       const jobItems = new Map((hasTable(db, 'jobs') ? db.jobs() : []).map((j) => [j.id, j.item_id] as [number, string]));
-      const summary = summarizeUsage(readEvents(db, 'agent_result', from), readEvents(db, 'tool', from), jobItems);
-      out = json ? `${JSON.stringify(summary)}\n` : renderText(summary);
+      const summary = summarizeUsage(readEvents(db, 'agent_result', from), readEvents(db, 'tool', from), jobItems, project);
+      out = json ? `${JSON.stringify(project === undefined ? summary : { ...summary, project })}\n` : renderText(summary, project);
     } finally {
       db.close();
     }
