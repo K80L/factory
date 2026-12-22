@@ -57,7 +57,7 @@ test('invalid package.json is listed', () => {
 
 test('empty dir has all five sections with none', () => {
   const out = repoMap(tmp('empty'));
-  assert.equal(out, '# Map of empty\n\n## Packages\n- none\n\n## Layout\n- ./\n\n## Tests\n- none\n\n## Guidance files\n- none');
+  assert.equal(out, '# Map of empty\n\n## Packages\n- none\n\n## Layout\n- ./\n\n## Tests\n- none\n\n## Tooling\n- none\n\n## Guidance files\n- none');
 });
 
 test('no packages: tests counted per top-level dir, depth limit 3, layout cap', () => {

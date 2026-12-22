@@ -40,6 +40,71 @@ function packageLine(abs: string, rel: string): string {
   }
 }
 
+const RUNNERS: [string, string][] = [
+  ['vitest', 'vitest'],
+  ['jest', 'jest'],
+  ['mocha', 'mocha'],
+  ['ava', 'ava'],
+  ['@playwright/test', 'playwright'],
+  ['playwright', 'playwright'],
+];
+const FRAMEWORKS: [string, string][] = [
+  ['react', 'react'],
+  ['vue', 'vue'],
+  ['svelte', 'svelte'],
+  ['express', 'express'],
+  ['fastify', 'fastify'],
+  ['koa', 'koa'],
+  ['next', 'next'],
+  ['vite', 'vite'],
+  ['prisma', 'prisma'],
+  ['@prisma/client', 'prisma'],
+  ['typescript', 'typescript'],
+  ['zod', 'zod'],
+];
+const ENTRY_FILES = [
+  'src/index.ts', 'src/main.ts', 'src/server.ts', 'src/app.ts', 'src/main.tsx',
+  'src/index.tsx', 'index.js', 'index.ts', 'server.js', 'server.ts',
+];
+const CONFIG_FILES = [
+  'tsconfig.json', 'vite.config.ts', 'vite.config.js', 'vitest.config.ts', 'jest.config.js',
+  'jest.config.ts', '.oxlintrc.json', '.eslintrc.json', 'eslint.config.js', 'eslint.config.mjs',
+  'prisma/schema.prisma', 'Dockerfile', '.env.example',
+];
+
+function list(items: Iterable<string>): string {
+  const u = [...new Set(items)].sort();
+  return u.length ? u.join(', ') : 'none';
+}
+
+function toolingLine(abs: string, rel: string): string {
+  let pkg: any;
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(abs, 'package.json'), 'utf8'));
+    if (!pkg || typeof pkg !== 'object') throw new Error('not an object');
+  } catch {
+    return `- ${rel}: (invalid package.json)`;
+  }
+  const deps = new Set<string>();
+  for (const k of ['dependencies', 'devDependencies']) {
+    if (pkg[k] && typeof pkg[k] === 'object') for (const d of Object.keys(pkg[k])) deps.add(d);
+  }
+  const runner = RUNNERS.find(([dep]) => deps.has(dep))?.[1];
+  const testScript = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts.test : undefined;
+  const test = runner ?? (typeof testScript === 'string' && testScript.includes('node --test') ? 'node:test' : 'none');
+  const frameworks = FRAMEWORKS.filter(([dep]) => deps.has(dep)).map(([, name]) => name);
+  const entry: string[] = [];
+  for (const k of ['main', 'module']) if (typeof pkg[k] === 'string' && pkg[k]) entry.push(pkg[k]);
+  if (typeof pkg.bin === 'string') {
+    if (pkg.bin) entry.push(pkg.bin);
+  } else if (pkg.bin && typeof pkg.bin === 'object') {
+    for (const v of Object.values(pkg.bin)) if (typeof v === 'string' && v) entry.push(v);
+  }
+  for (const f of ENTRY_FILES) if (fs.existsSync(path.join(abs, f))) entry.push(f);
+  const config = CONFIG_FILES.filter((f) => fs.existsSync(path.join(abs, f)));
+  return `- ${rel}: test: ${test} | frameworks: ${list(frameworks)} | entry: ${list(entry)} | config: ${list(config)}`;
+}
+
 function layout(abs: string): string[] {
   const names = readDir(abs).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)).sort();
   const lines = names.slice(0, MAX_ENTRIES).map((n) => `  ${n}`);
@@ -80,6 +145,10 @@ export function repoMap(dir: string, opts: { maxChars?: number } = {}): string {
     if (n > 0) testLines.push(`- ${rel}: ${n}`);
   }
   lines.push(...(testLines.length ? testLines : ['- none']));
+
+  lines.push('', '## Tooling');
+  if (pkgs.length) for (const p of pkgs) lines.push(toolingLine(abs(p), p));
+  else lines.push('- none');
 
   lines.push('', '## Guidance files');
   const guide: string[] = [];
