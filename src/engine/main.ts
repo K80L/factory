@@ -17,6 +17,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { frozenClaims } from './frozen.ts';
 import { withLiterals } from './literals.ts';
 import { contractSizeGuide } from './size-guide.ts';
+import { hotFiles } from './hot-files.ts';
 import { withoutNullFields } from './null-fields.ts';
 import { siblingFilterBlock } from './sibling-filters.ts';
 import { failingClauses } from './failing-clauses.ts';
@@ -120,8 +121,7 @@ function sizeSection(req: any): string {
         items.push({ id, status: it.status, text: readFileSync(path.join(dir, file), 'utf8') });
       } catch {}
     }
-    const block = contractSizeGuide(items);
-    return block ? `\n\n${block}` : '';
+    return [contractSizeGuide(items), hotFiles(items)].filter(Boolean).map((b) => `\n\n${b}`).join('');
   } catch {
     return '';
   }
