@@ -40,6 +40,21 @@ function packageLine(abs: string, rel: string): string {
   }
 }
 
+const CHECK_SCRIPTS = ['lint', 'typecheck', 'type-check', 'check', 'build', 'test'];
+
+function checkLines(abs: string, rel: string): string[] {
+  let scripts: any;
+  try {
+    scripts = JSON.parse(fs.readFileSync(path.join(abs, 'package.json'), 'utf8'))?.scripts;
+  } catch {
+    return [];
+  }
+  if (!scripts || typeof scripts !== 'object') return [];
+  return CHECK_SCRIPTS.filter((s) => Object.hasOwn(scripts, s)).map(
+    (s) => `- ${rel}: ${s === 'test' ? 'npm test' : `npm run ${s}`}`,
+  );
+}
+
 const RUNNERS: [string, string][] = [
   ['vitest', 'vitest'],
   ['jest', 'jest'],
@@ -132,6 +147,9 @@ export function repoMap(dir: string, opts: { maxChars?: number } = {}): string {
   const lines: string[] = [`# Map of ${path.basename(root)}`, '', '## Packages'];
   if (pkgs.length) for (const p of pkgs) lines.push(packageLine(abs(p), p));
   else lines.push('- none');
+
+  const checks = pkgs.flatMap((p) => checkLines(abs(p), p));
+  if (checks.length) lines.push('', '## Checks before finishing', ...checks);
 
   lines.push('', '## Layout');
   for (const rel of pkgs.includes('.') ? pkgs : ['.', ...pkgs]) {

@@ -85,6 +85,7 @@ ${servicesSection(p)}
 ${process.env.FACTORY_ROOT ? `- Run \`node ${process.env.FACTORY_ROOT}/src/repo-map.ts .\` first to get a map of the repository, and carry on without it if the command fails.\n` : ''}- Never change ${p.protected.join(', ')}. A change there makes the job fail automatically.${p.appendOnly?.length ? ` Under ${p.appendOnly.join(', ')} you may add new files (for example a new migration) but never edit or delete existing ones.` : ''}${p.writable ? ` Change files only under ${p.writable.join(', ')}.` : ''}
 - ${p.network ? "Add a dependency only when it clearly pays off, and add it with the project's package manager so the manifest and lockfile record it. The factory runs the setup command from a clean checkout, so anything you install by hand without recording it will be missing." : "There is no network access, so you can't add dependencies."}
 - Hidden acceptance checks that you cannot see will exercise the Contract section exactly as written: command names, flags, output formats, field names, status codes. Follow it to the letter.
+- If the repository map has a \`## Checks before finishing\` section, run every command listed under that heading for the packages you changed, and fix any failures before you end.
 - Add or update the project's own tests for what you build, in the project's test framework. Tests must execute the real code.
 - Before you finish, run ${p.test ? `\`${p.test}\`` : "the project's tests"} and leave them passing.
 - Don't run git commit; the factory commits your work. Don't commit or vendor dependency folders.
