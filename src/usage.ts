@@ -6,6 +6,8 @@ import { FactoryDb } from '../kernel/db.ts';
 import { parseSince } from './report.ts';
 import { projectOf } from './project-of.ts';
 
+export { projectOf };
+
 const USAGE = 'usage: node src/usage.ts --db <path> [--since <date>] [--project <name>] [--json]';
 
 export interface UsageEvent {
@@ -18,6 +20,8 @@ export interface RoleUsage { role: string; sessions: number; turns: number; cost
 export interface ItemUsage { item: string; sessions: number; turns: number; cost_usd: number; toolCalls: number }
 export interface ToolUsage { name: string; calls: number }
 
+export interface ProjectUsage { project: string; sessions: number; turns: number; cost_usd: number }
+
 export interface UsageSummary {
   sessions: number;
   turns: number;
@@ -25,6 +29,7 @@ export interface UsageSummary {
   byRole: RoleUsage[];
   byItem: ItemUsage[];
   byTool: ToolUsage[];
+  projects?: ProjectUsage[];
 }
 
 function parseData(text: string): Record<string, unknown> {
@@ -85,6 +90,20 @@ export function summarizeUsage(sessions: UsageEvent[], tools: UsageEvent[], jobI
     }
   }
 
+  const projectMap = new Map<string, ProjectUsage>();
+  for (const ev of sessions) {
+    const data = parseData(ev.data);
+    const name = ev.job_id === null ? 'factory' : projectOf(jobItems.get(ev.job_id) ?? '?');
+    let p = projectMap.get(name);
+    if (!p) projectMap.set(name, (p = { project: name, sessions: 0, turns: 0, cost_usd: 0 }));
+    p.sessions++;
+    p.turns += num(data.turns);
+    p.cost_usd += num(data.cost_usd);
+  }
+  const projects = [...projectMap.values()]
+    .map((p) => ({ ...p, cost_usd: round4(p.cost_usd) }))
+    .sort((a, b) => cmp(a.project, b.project));
+
   const toolCounts = new Map<string, number>();
   for (const ev of tools) {
     const name = str(parseData(ev.data).name) ?? 'unknown';
@@ -103,7 +122,9 @@ export function summarizeUsage(sessions: UsageEvent[], tools: UsageEvent[], jobI
     .map(([name, calls]) => ({ name, calls }))
     .sort((a, b) => b.calls - a.calls || cmp(a.name, b.name));
 
-  return { sessions: sessions.length, turns, cost_usd: round4(cost), byRole, byItem, byTool };
+  const result: UsageSummary = { sessions: sessions.length, turns, cost_usd: round4(cost), byRole, byItem, byTool };
+  if (project === undefined) result.projects = projects;
+  return result;
 }
 
 const dollars = (n: number): string => `$${n.toFixed(2)}`;
@@ -128,6 +149,10 @@ export function renderText(s: UsageSummary, project?: string): string {
     ...table('## By item', ['item', 'sessions', 'turns', 'tool calls', 'cost'],
       s.byItem.map((i) => [i.item, i.sessions, i.turns, i.toolCalls, dollars(i.cost_usd)])),
     ...table('## By tool', ['tool', 'calls'], s.byTool.map((t) => [t.name, t.calls])),
+    ...(s.projects !== undefined && s.projects.some((p) => p.project !== 'factory')
+      ? table('## By project', ['project', 'sessions', 'turns', 'cost_usd'],
+        s.projects.map((p) => [p.project, p.sessions, p.turns, p.cost_usd]))
+      : []),
   ];
   return `${lines.join('\n')}\n`;
 }

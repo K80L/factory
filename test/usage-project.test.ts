@@ -7,6 +7,7 @@ import path from 'node:path';
 import { FactoryDb } from '../kernel/db.ts';
 import { summarizeUsage, parseArgs, renderText } from '../src/usage.ts';
 import { projectOf } from '../src/project-of.ts';
+import { projectOf as projectOfUsage } from '../src/usage.ts';
 
 const CLI = path.join(import.meta.dirname, '..', 'src', 'usage.ts');
 const run = (...a: string[]) => spawnSync(process.execPath, ['--no-warnings', CLI, ...a], { encoding: 'utf8' });
@@ -77,7 +78,7 @@ test('summarizeUsage with project: exact and case-sensitive', () => {
 });
 
 test('unmatched project gives the empty summary', () => {
-  assert.deepEqual(summary('nope'), summarizeUsage([], [], new Map()));
+  assert.deepEqual(summary('nope'), summarizeUsage([], [], new Map(), 'nope'));
 });
 
 test('parseArgs handles --project <name>', () => {
@@ -114,4 +115,58 @@ test('main (CLI): exit codes and output', () => {
   assert.equal(none.status, 0);
   assert.equal(JSON.parse(none.stdout).sessions, 0);
   assert.equal(run('--db', f, '--project', 'cookbook', '--since', '2999-01-01', '--json').status, 0);
+});
+
+function fixture2(): string {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'usagep2-')), 'factory.db');
+  const db = new FactoryDb(file);
+  const a = db.createJob('007', 1);
+  const b = db.createJob('cookbook:001', 1);
+  const c = db.createJob('cookbook:002', 1);
+  db.event('agent_result', { role: 'builder', turns: 10, cost_usd: 1 }, a);
+  db.event('agent_result', { role: 'builder', turns: 20, cost_usd: 2 }, b);
+  db.event('agent_result', { role: 'examiner', turns: 5, cost_usd: 0.5 }, c);
+  db.event('agent_result', { role: 'proposer', turns: 3, cost_usd: 0.25 }, null);
+  db.event('tool', { name: 'Bash' }, b);
+  db.close();
+  return file;
+}
+
+test('projectOf from usage.ts', () => {
+  assert.equal(projectOfUsage('cookbook:001'), 'cookbook');
+  assert.equal(projectOfUsage('007'), 'factory');
+  assert.equal(projectOfUsage('?'), 'factory');
+});
+
+test('--project cookbook, --project factory, unknown project', () => {
+  const f = fixture2();
+  const c = JSON.parse(run('--db', f, '--project', 'cookbook', '--json').stdout);
+  assert.equal(c.sessions, 2);
+  assert.equal(c.turns, 25);
+  assert.equal(c.cost_usd, 2.5);
+  assert.ok(!('projects' in c));
+  const fa = JSON.parse(run('--db', f, '--project', 'factory', '--json').stdout);
+  assert.equal(fa.sessions, 2);
+  assert.equal(fa.cost_usd, 1.25);
+  const u = run('--db', f, '--project', 'nope');
+  assert.equal(u.status, 0);
+  assert.ok(!u.stdout.includes('## By project'));
+  assert.equal(run('--db', f, '--project', '--json').status, 2);
+});
+
+test('By project section in text and JSON', () => {
+  const f = fixture2();
+  const t = run('--db', f).stdout;
+  assert.ok(t.endsWith('\n## By project\n| project | sessions | turns | cost_usd |\n|---|---|---|---|\n| cookbook | 2 | 25 | 2.5 |\n| factory | 2 | 13 | 1.25 |\n'));
+  assert.deepEqual(JSON.parse(run('--db', f, '--json').stdout).projects, [
+    { project: 'cookbook', sessions: 2, turns: 25, cost_usd: 2.5 },
+    { project: 'factory', sessions: 2, turns: 13, cost_usd: 1.25 },
+  ]);
+});
+
+test('all-factory data has no section; null job is factory', () => {
+  const s = summarizeUsage([{ ts: 1, job_id: null, data: '{"turns":2,"cost_usd":1}' }], [], new Map());
+  assert.deepEqual(s.projects, [{ project: 'factory', sessions: 1, turns: 2, cost_usd: 1 }]);
+  assert.ok(!renderText(s).includes('## By project'));
+  assert.deepEqual(summarizeUsage([], [], new Map()).projects, []);
 });

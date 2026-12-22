@@ -51,7 +51,7 @@ function fixture(t: TestContext): string {
   return file;
 }
 
-const EMPTY = '{"sessions":0,"turns":0,"cost_usd":0,"byRole":[],"byItem":[],"byTool":[]}\n';
+const EMPTY = '{"sessions":0,"turns":0,"cost_usd":0,"byRole":[],"byItem":[],"byTool":[],"projects":[]}\n';
 
 test('summarizeUsage normalises roles, items, tools and sorts', () => {
   const ev = (job_id: number | null, data: unknown) => ({ ts: 0, job_id, data: typeof data === 'string' ? data : JSON.stringify(data) });
@@ -86,6 +86,7 @@ test('summarizeUsage normalises roles, items, tools and sorts', () => {
       { name: 'Read', calls: 1 },
       { name: 'unknown', calls: 2 },
     ].sort((a, b) => b.calls - a.calls || (a.name < b.name ? -1 : 1)),
+    projects: [{ project: 'factory', sessions: 5, turns: 16, cost_usd: 2.2501 }],
   });
 });
 
@@ -121,6 +122,7 @@ test('CLI --json over the whole log', (t) => {
       { name: 'Read', calls: 1 },
       { name: 'unknown', calls: 1 },
     ],
+    projects: [{ project: 'factory', sessions: 6, turns: 47, cost_usd: 3.35 }],
   });
 });
 
