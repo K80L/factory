@@ -5,6 +5,7 @@ import type { ItemSummary } from './prompts.ts';
 import { CLAUSE_MESSAGE_RULE } from './prompts.ts';
 import { failureDigest } from './failure-digest.ts';
 import { regressionDigest } from './regression-digest.ts';
+import { firstItemsSection } from './first-items.ts';
 import { recipesSection } from './testing-recipes.ts';
 export { testingRecipes } from './testing-recipes.ts';
 
@@ -110,6 +111,7 @@ export function projectProposerPrompt(p: ProjectBrief, charter: string, items: I
   const list = items.length
     ? items.map((i) => `- ${i.id} [${i.status}] (${i.source}) ${i.title}${i.note ? ` — ${i.note}` : ''}`).join('\n')
     : '(none yet)';
+  const firstItems = firstItemsSection(items, p.test);
   return `You are the planner for "${p.name}", a project an unattended software factory is building out. Propose exactly ONE next backlog item: the change that most moves this project toward being a complete, great product. Nobody will answer questions.
 
 ${aboutProject(p)}
@@ -118,7 +120,7 @@ ${aboutProject(p)}
 ${charter}
 
 # Backlog so far
-${list}
+${list}${firstItems ? `\n\n${firstItems}` : ''}
 
 # How to decide
 ${repoMapLine('from the project checkout')}- You are in a checkout of the project. Read the README, the code and the tests to see what exists and how well it works. Run the code if it helps.
