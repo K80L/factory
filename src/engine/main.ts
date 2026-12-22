@@ -18,6 +18,7 @@ import { frozenClaims } from './frozen.ts';
 import { withLiterals } from './literals.ts';
 import { contractSizeGuide } from './size-guide.ts';
 import { withoutNullFields } from './null-fields.ts';
+import { siblingFilterBlock } from './sibling-filters.ts';
 
 export interface AnswerContext {
   events?: EventRow[];
@@ -133,7 +134,13 @@ export function answer(rawReq: any, ctx?: AnswerContext): { prompt: string } {
       const notes = engineChangeNotes(`${req.item?.title ?? ''}\n${req.item?.body ?? ''}`, ctx?.testFiles ?? []);
       const planted = plantedBugsBlock();
       const repeated = req.attempt >= 3 && req.item?.id ? repeatedFailures(loadRepeatedFailures(String(req.item.id))) : '';
-      return { prompt: withPlantedBugs(withLiterals(builderPrompt(req.item, req.previousFailure, repeated), req.item), notes ? `${notes}\n\n${planted}` : planted) };
+      const base = withPlantedBugs(withLiterals(builderPrompt(req.item, req.previousFailure, repeated), req.item), notes ? `${notes}\n\n${planted}` : planted);
+      const siblings = process.env.FACTORY_ROOT ? siblingFilterBlock(`${req.item?.title ?? ''}\n${req.item?.body ?? ''}`, process.env.FACTORY_ROOT) : '';
+      const head = `# Backlog item ${req.item?.id}: ${req.item?.title}\n\n${req.item?.body}`;
+      const at = siblings ? base.indexOf(head) : -1;
+      if (at < 0) return { prompt: base };
+      const end = at + head.length;
+      return { prompt: `${base.slice(0, end)}\n\n${siblings}${base.slice(end)}` };
     }
     case 'proposer':
       return {
