@@ -257,7 +257,14 @@ test('CLI: no block for a project proposer request', () => {
     const req = { ...factoryReq, project };
     const r = runCli(MAIN, req, { FACTORY_ROOT: REPO, FACTORY_DB: file });
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(JSON.parse(r.stdout).prompt, answer(req).prompt);
+    const old = process.env.FACTORY_ROOT;
+    process.env.FACTORY_ROOT = REPO;
+    try {
+      assert.equal(JSON.parse(r.stdout).prompt, answer(req).prompt);
+    } finally {
+      if (old === undefined) delete process.env.FACTORY_ROOT;
+      else process.env.FACTORY_ROOT = old;
+    }
     assert.ok(!JSON.parse(r.stdout).prompt.includes(HEAD));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

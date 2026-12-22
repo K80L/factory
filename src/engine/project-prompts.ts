@@ -101,6 +101,11 @@ function finishedItemsSection(p: ProjectBrief): string {
 `;
 }
 
+function repoMapLine(where: string): string {
+  const root = process.env.FACTORY_ROOT;
+  return root ? `- Run \`node ${root}/src/repo-map.ts .\` first ${where} to get a map of the repository, and carry on without it if the command fails.\n` : '';
+}
+
 export function projectProposerPrompt(p: ProjectBrief, charter: string, items: ItemSummary[], snapshotDb: string): string {
   const list = items.length
     ? items.map((i) => `- ${i.id} [${i.status}] (${i.source}) ${i.title}${i.note ? ` — ${i.note}` : ''}`).join('\n')
@@ -116,7 +121,7 @@ ${charter}
 ${list}
 
 # How to decide
-- You are in a checkout of the project. Read the README, the code and the tests to see what exists and how well it works. Run the code if it helps.
+${repoMapLine('from the project checkout')}- You are in a checkout of the project. Read the README, the code and the tests to see what exists and how well it works. Run the code if it helps.
 - Pick the gap that matters most under the charter: core features that are missing or broken come first, then the things that make it pleasant and dependable (error handling, edge cases, usability, docs). Don't repeat or overlap an existing item. Items marked stuck or parked failed before: don't propose them again in another form unless you can say what made them fail and how this one avoids it.
 - A database snapshot of the factory's history is at ${snapshotDb} (jobs for this project have item ids "${p.name}:<id>") if you want to see what happened to earlier items.
 
@@ -156,7 +161,7 @@ ${projectCheckRules(p)}
 ${CLAUSE_MESSAGE_RULE}${recipesSection(p)}
 
 # Deliverable
-Write the checks to \`${outPath}\` (one file, at most about 500 lines). You are in a checkout of the project's main branch, with dependencies installed; read the code so your checks call it the way it really works. Write a first version early, run it, then refine: a session that runs out of time before writing the file produces nothing.
+${repoMapLine('from the project checkout')}Write the checks to \`${outPath}\` (one file, at most about 500 lines). You are in a checkout of the project's main branch, with dependencies installed; read the code so your checks call it the way it really works. Write a first version early, run it, then refine: a session that runs out of time before writing the file produces nothing.
 Then run them: \`FACTORY_SUBJECT=$PWD node --test ${outPath}\`. The feature doesn't exist yet, so they must FAIL. Read the failures and make sure each fails because the feature is missing, not because of a bug in your checks. Do not implement the feature. Finish with a one-paragraph summary of what the checks cover.`;
 }
 
@@ -181,6 +186,6 @@ The implementation they were measured on is at ${subject} (read it; don't change
 ${projectCheckRules(p)}${recipesSection(p)}
 
 # Deliverable
-Write the complete, improved checks to \`${outPath}\` (one file, replacing the current ones).
+${repoMapLine('in the checkout you are in (your cwd, not the subject)')}Write the complete, improved checks to \`${outPath}\` (one file, replacing the current ones).
 Run them against the implementation: \`FACTORY_SUBJECT=${subject} node --test ${outPath}\`. If a new check fails there, decide from the contract whether the implementation or your check is wrong. Keep the check only if the contract clearly supports it. Finish with a one-paragraph summary of what you added.`;
 }
