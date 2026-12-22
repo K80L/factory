@@ -47,6 +47,7 @@ const MESSAGES: Record<string, string> = {
   'missing-goal': 'no "## Goal" section',
   'missing-contract': 'no "## Contract" section',
   'contract-short': 'Contract section is shorter than 150 characters',
+  'contract-long': 'contract has more than 7 clauses',
   'no-src-path': 'Contract does not name a file under src/',
   'no-exit-code': 'Contract describes a command but no exit code',
 };
@@ -110,14 +111,17 @@ function lintOne(file: string, rawText: string, out: Finding[]): Parsed | null {
     if (!joined.includes('src/')) add(contract.line, 'error', 'no-src-path');
     if (joined.includes('node src/') && !/exit/i.test(joined)) add(contract.line, 'warning', 'no-exit-code');
     let fenced = false;
+    let clauses = 0;
     contract.body.forEach((l, i) => {
       if (l.trim().startsWith('```')) {
         fenced = !fenced;
         return;
       }
       if (fenced) return;
+      if (/^(\d+\. |- |\* )/.test(l)) clauses++;
       for (const [phrase, re] of VAGUE_RES) if (re.test(l)) add(contract.line + 1 + i, 'warning', `vague:${phrase}`);
     });
+    if (clauses > 7) add(contract.line, 'warning', 'contract-long');
   }
   return { file, id, title: normalizeTitle(title) };
 }

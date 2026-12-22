@@ -200,5 +200,66 @@ test('CLI: the repository backlog items 001-003 are clean', () => {
   assert.equal(files.length, 3);
   const r = run(...files);
   assert.equal(r.status, 0, r.stdout);
-  assert.equal(r.stdout, '0 errors, 0 warnings\n');
+  // contract-long warnings are expected for these larger items; nothing else may be reported.
+  const other = r.stdout.split('\n').filter((l) => l.includes(': ') && !l.includes(' contract-long: '));
+  assert.deepEqual(other, []);
+  assert.match(r.stdout, /\n0 errors, \d+ warnings\n$/);
+});
+
+const clauseItem = (clauses: string[], id = '010') => item({ id, contract: `${LONG}\n\n${clauses.join('\n')}` });
+const numbered = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1}. clause ${i + 1}`);
+const longOf = (fs: Finding[]) => fs.filter((f) => f.rule === 'contract-long');
+
+test('contract-long: 7 numbered clauses give none, 8 give one at the heading line', () => {
+  assert.deepEqual(longOf(lintBacklog([{ path: '010-a.md', text: clauseItem(numbered(7)) }])), []);
+  const got = longOf(lintBacklog([{ path: '010-a.md', text: clauseItem(numbered(8)) }]));
+  assert.deepEqual(got, [{ file: '010-a.md', line: 10, severity: 'warning', rule: 'contract-long' }]);
+  const short = lintBacklog([{ path: '010-a.md', text: item({ contract: 'x' }) }]).find((f) => f.rule === 'contract-short');
+  assert.equal(got[0].line, short?.line);
+  assert.equal(longOf(lintBacklog([{ path: '010-a.md', text: clauseItem([...numbered(11), '12. last']) }])).length, 1);
+});
+
+test('contract-long: 8 dash bullets and 8 star bullets', () => {
+  const dash = Array.from({ length: 8 }, (_, i) => `- b${i}`);
+  const star = Array.from({ length: 8 }, (_, i) => `* b${i}`);
+  assert.equal(longOf(lintBacklog([{ path: '010-a.md', text: clauseItem(dash) }])).length, 1);
+  assert.equal(longOf(lintBacklog([{ path: '010-a.md', text: clauseItem(star) }])).length, 1);
+});
+
+test('contract-long: indented sub-bullets, paragraphs and blank lines are not counted', () => {
+  const c = [...numbered(5), '  - sub', '\t- sub', '   * sub', 'plain paragraph', '', '-nospace', '1.nospace'];
+  assert.deepEqual(longOf(lintBacklog([{ path: '010-a.md', text: clauseItem(c) }])), []);
+});
+
+test('contract-long: clauses inside a fenced block are not counted', () => {
+  const c = [...numbered(5), '```', '- a', '- b', '- c', '- d', '```', '  ```', '- e', '  ```', '6. six', '7. seven'];
+  assert.deepEqual(longOf(lintBacklog([{ path: '010-a.md', text: clauseItem(c) }])), []);
+  const after = [...numbered(5), '```', '- a', '```', '- x', '- y', '- z'];
+  assert.equal(longOf(lintBacklog([{ path: '010-a.md', text: clauseItem(after) }])).length, 1);
+});
+
+test('contract-long: one finding per file', () => {
+  const got = longOf(
+    lintBacklog([
+      { path: '010-a.md', text: clauseItem(numbered(8), '010') },
+      { path: '011-b.md', text: clauseItem(numbered(9), '011').replace('A thing', 'Other') },
+    ]),
+  );
+  assert.deepEqual(got.map((f) => f.file), ['010-a.md', '011-b.md']);
+});
+
+test('contract-long: no Contract section gives missing-contract only', () => {
+  const got = lintBacklog([{ path: '010-a.md', text: item({ contract: null }) }]);
+  assert.ok(got.some((f) => f.rule === 'missing-contract'));
+  assert.deepEqual(longOf(got), []);
+});
+
+test('contract-long: CLI text and --json output', () => {
+  const d = tmpdir({ '010-a.md': clauseItem(numbered(8)) });
+  const t = run(d);
+  assert.match(t.stdout, /warning contract-long: contract has more than 7 clauses\n/);
+  assert.equal(t.status, 0);
+  const j = JSON.parse(run('--json', d).stdout);
+  assert.equal(j.findings[0].rule, 'contract-long');
+  assert.equal(j.warnings, 1);
 });
