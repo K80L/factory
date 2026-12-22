@@ -17,6 +17,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { frozenClaims } from './frozen.ts';
 import { withLiterals } from './literals.ts';
 import { contractSizeGuide } from './size-guide.ts';
+import { precisionAfterSizeGuide } from './precision.ts';
 import { hotFiles } from './hot-files.ts';
 import { repeatedTitles } from './repeats.ts';
 import { withoutNullFields } from './null-fields.ts';
@@ -156,12 +157,15 @@ export function answer(rawReq: any, ctx?: AnswerContext): { prompt: string } {
       return { prompt: withContractChecklist(`${base.slice(0, end)}\n\n${extra}${base.slice(end)}`, req.item) };
     }
     case 'proposer':
+    {
+      const size = sizeSection(req);
       return {
         prompt: withBlock(
           proposerPrompt(req.charter, req.items, req.snapshotDb),
           droppedProposals(ctx?.events ?? [], (req.items ?? []).map((i: any) => i.id)),
-        ) + frozenSection(req, ctx) + sizeSection(req) + repeatsSection(req) + scorecardBlock(req.scorecard),
+        ) + frozenSection(req, ctx) + size + precisionAfterSizeGuide(size) + repeatsSection(req) + scorecardBlock(req.scorecard),
       };
+    }
     case 'examiner':
       return { prompt: withLessons(examinerPrompt(req.itemText, req.outPath), req.itemText, ctx) + (req.feedback ? `\n\n# Your previous attempt was rejected\n${req.feedback}` : '') };
     case 'strengthen':
