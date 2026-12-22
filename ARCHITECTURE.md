@@ -136,7 +136,7 @@ If the checks are still too weak, the item is parked.
 ## When things go wrong
 
 - **Proposal halt:** if the last 3 items the factory wrote itself ended stuck or parked, it stops proposing until you reset it (`--reset-proposals`) or retry them. Writing more items would only add more failures.
-- **Engine rollback:** if, since the last merge, 3 builds across 2 or more items failed with the same new engine version, each in a way that item hadn't failed before, the kernel goes back to the last engine version that produced a merge.
+- **Engine rollback:** if, since the last merge, 3 different items each failed with the same new engine version, in a way that item hadn't failed before, the kernel goes back to the last engine version that produced a merge.
 - **Usage and spend:** on a subscription, the factory pauses at 80% of a usage window. On an API key (opt-in), it stops for the day at a dollar cap (`FACTORY_MAX_USD_PER_DAY`, $100 by default).
 - **Hard stop:** repeated errors or the billing guard write `.factory/STOP`; the factory won't start again until you delete it.
 

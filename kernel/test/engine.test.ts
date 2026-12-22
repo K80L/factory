@@ -29,7 +29,7 @@ test('failure kind: the gate, or the first words; rollback relabeling is ignored
 test('rollback: three new failures across items with one new engine version pin the built-in prompts', async () => {
   const db = fixture([['001', 'failed', OWN, 'v2'], ['002', 'failed', OWN, 'v2'], ['003', 'failed', REG, 'v2']]);
   const r = await maybeRollback(db);
-  assert.match(r ?? '', /the last 3 new kinds of failure all came with engine v2/);
+  assert.match(r ?? '', /^3 different items failed in new ways with engine v2/);
   assert.equal(db.getState('engine_pinned'), 'fallback');
   assert.deepEqual(db.jobs().map((j) => j.status), ['aborted', 'aborted', 'aborted']);
 });
@@ -97,7 +97,7 @@ test('rollback: failures before the last merge are not evidence', async () => {
   assert.equal(await maybeRollback(db), null);
 });
 
-test('rollback: one item failing in three different ways is not enough (2+ items needed)', async () => {
+test('rollback: one item failing in three different ways is not enough (3 different items needed)', async () => {
   const db = fixture([['001', 'failed', OWN, 'v2'], ['001', 'failed', REG, 'v2'], ['001', 'failed', 'gate "tests" failed', 'v2']]);
   assert.equal(await maybeRollback(db), null);
 });
@@ -128,4 +128,24 @@ test('rollback: failures an earlier rollback excused, or from before a retry, ar
     r.updateJob(j, { status: 'failed', failure: OWN });
   }
   assert.match((await maybeRollback(r)) ?? '', /engine v2/);
+});
+
+test('rollback: one item failing two new ways plus one other item is not enough (3 different items needed)', async () => {
+  // What happened on 2026-12-22: 029 failed an older item's check, then its own; one other item failed.
+  const db = fixture([['029', 'failed', REG, 'v2'], ['029', 'failed', OWN, 'v2'], ['051', 'failed', OWN, 'v2']]);
+  assert.equal(await maybeRollback(db), null);
+  assert.equal(db.jobs().filter((j) => j.status === 'aborted').length, 0);
+});
+
+test('rollback: when it fires, every new-kind failure with that engine is excused, not one per item', async () => {
+  const db = fixture([['001', 'failed', REG, 'v2'], ['001', 'failed', OWN, 'v2'], ['002', 'failed', OWN, 'v2'], ['003', 'failed', OWN, 'v2']]);
+  assert.match((await maybeRollback(db)) ?? '', /engine v2/);
+  assert.deepEqual(db.jobs().map((j) => j.status), ['aborted', 'aborted', 'aborted', 'aborted']);
+  // So a later engine with the same defect can be rolled back too.
+  for (const [id, f] of [['001', REG], ['002', OWN], ['003', OWN]] as const) {
+    const j = db.createJob(id, 1);
+    db.event('engine', { op: 'builder', source: 'engine', version: 'v3', commit: 'cv3' }, j);
+    db.updateJob(j, { status: 'failed', failure: f });
+  }
+  assert.match((await maybeRollback(db)) ?? '', /engine v3/);
 });

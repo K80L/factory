@@ -8,8 +8,8 @@
 //   gates, merge), so a bad engine can waste a job but can't weaken a check.
 // - Any engine failure (crash, timeout, bad output) falls back to the built-in
 //   prompts in kernel/prompts.ts for that call.
-// - If, since the last merge, a new engine version comes with 3 new kinds of build
-//   failure across 2+ items (see maybeRollback), the kernel pins the last engine
+// - If, since the last merge, 3 different items each fail in a new way with a new
+//   engine version (see maybeRollback), the kernel pins the last engine
 //   version that produced a merge (rollback), and those failures don't count as
 //   attempts (they still count toward the cap on builds per item).
 //
@@ -184,8 +184,8 @@ export function failureKind(failure: string | null): string {
 const notTheEngine = (failure: string | null): boolean => /^(could not rebase onto|after rebasing onto)/.test(failure ?? '');
 
 /**
- * After a failed job: if, since the last merge, `n` builds across 2+ items failed with
- * the same new engine version, in ways those items hadn't failed before, pin the
+ * After a failed job: if, since the last merge, `n` different items each failed with the
+ * same new engine version, in a way that item hadn't failed before, pin the
  * known-good engine (or the built-in prompts if there is none) and stop counting those
  * failures. A failure the item already had with another engine version (same gate) is
  * not evidence: the item, or its checks, is the likelier cause.
@@ -217,9 +217,11 @@ export async function maybeRollback(db: FactoryDb, n = 3, root = config.root): P
   const evidence = window.filter(
     (j) => versionOf(j.id) === v && !notTheEngine(j.failure) && !itemFailures(j.item_id, j.id).some((o) => failureKind(o.failure) === failureKind(j.failure)),
   );
-  if (evidence.length < n) return null;
-  // All on one item: the item (or its hidden checks) is the likelier problem, not the engine.
-  if (new Set(evidence.map((j) => j.item_id)).size < 2) return null;
+  // It takes `n` different items: a hard item can fail in two different ways on its own
+  // (its checks, then an older item's), and that says nothing about the engine. When it
+  // fires, all of the evidence is excused, so none of it stays in an item's history.
+  const items = new Set(evidence.map((j) => j.item_id));
+  if (items.size < n) return null;
   const good = db.getState('engine_good');
   if (good && (await treeOf(root, good)) === v) return null; // a proven engine; the items are just hard
   db.setState('engine_pinned', good ?? 'fallback');
@@ -227,7 +229,7 @@ export async function maybeRollback(db: FactoryDb, n = 3, root = config.root): P
   for (const j of evidence) {
     db.updateJob(j.id, { status: 'aborted', failure: `engine rolled back (this failure doesn't count): ${j.failure ?? ''}`.slice(0, 4000) });
   }
-  const reason = `the last ${n} new kinds of failure all came with engine ${v.slice(0, 8)}; now using ${good ? `engine from ${good.slice(0, 8)}` : 'the built-in prompts'}`;
+  const reason = `${items.size} different items failed in new ways with engine ${v.slice(0, 8)}; now using ${good ? `engine from ${good.slice(0, 8)}` : 'the built-in prompts'}`;
   db.event('engine_rollback', { bad: v, pinned: good ?? 'fallback', jobs: evidence.map((j) => j.id), reason });
   return reason;
 }

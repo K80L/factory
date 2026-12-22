@@ -15,7 +15,8 @@ Also, the trigger read each job's engine version with `recentEvents(limit, jobId
 - Replace the trigger with an offline evaluation of each engine version (better, much more work).
 
 **Decision:**
-Rollback looks at the failures since the last merge and needs 3 new ways of failing, across 2+ items, with the same engine version.
+Rollback looks at the failures since the last merge and needs 3 different items, each failing in a new way, with the same engine version (one piece of evidence per item).
+**Update, 2026-12-22:** it first allowed 3 pieces across 2 items. That fired when one hard item (029) failed an older item's check and then its own, and one other item failed: neither was the engine's fault.
 A failure is new only if it's the item's first failure of that kind (the gate it failed at): an item failing the same way three times is one piece of evidence, not three, whether the earlier failures came with this engine or another. Repeats don't count, and don't block the others.
 Failures caused by newer work on main (a rebase conflict, or a gate failing after the rebase) are never evidence.
 An item's history leaves out failures an earlier rollback blamed on an engine, and failures from before a person retried the item: otherwise a second bad engine, or one that breaks retried items, could never be rolled back.
