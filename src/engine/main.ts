@@ -53,12 +53,15 @@ function answerForProject(req: any, ctx?: AnswerContext): { prompt: string } {
       return { prompt: withRepeatedBlock(base, repeated, req.item?.body) };
     }
     case 'proposer':
+    {
+      const items = (Array.isArray(req.items) ? req.items : []).filter((i: any) => i && typeof i === 'object');
       return {
         prompt: withBlock(
-          projectProposerPrompt(p, req.charter, req.items, req.snapshotDb),
-          droppedProposals(ctx?.events ?? [], (req.items ?? []).map((i: any) => i.id), p.name),
-        ),
+          projectProposerPrompt(p, req.charter, items, req.snapshotDb),
+          droppedProposals(ctx?.events ?? [], items.map((i: any) => i.id), p.name),
+        ) + repeatsSection(req),
       };
+    }
     case 'examiner':
       return { prompt: projectExaminerPrompt(p, req.itemText, req.outPath) + (req.feedback ? `\n\n# Your previous attempt was rejected\n${req.feedback}` : '') };
     case 'strengthen':

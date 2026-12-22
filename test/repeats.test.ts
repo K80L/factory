@@ -84,8 +84,8 @@ test('answer proposer omits heading for unrelated items and items without title'
   assert.ok(!p.includes(H));
 });
 
-test('project proposer prompt has no block', () => {
+test('project proposer prompt has the block too', () => {
   const project = { name: 'x', about: '', stack: '', setup: '', test: '', protected: [], writable: [], network: false, registries: [] };
   const p = answer({ ...req([{ id: '043', title: A, status: 'stuck' }, { id: '049', title: B, status: 'done' }]), project }).prompt;
-  assert.ok(!p.includes(H));
+  assert.equal(p.split(H).length, 2);
 });
