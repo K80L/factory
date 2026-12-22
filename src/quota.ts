@@ -1,10 +1,11 @@
 // Quota burn: how many percentage points of each plan usage window went to each role and item.
-// node src/quota.ts --db <path> [--window <name>] [--since <date>] [--json]
+// node src/quota.ts --db <path> [--window <name>] [--since <date>] [--project <name>] [--json]
 
 import fs from 'node:fs';
 import { FactoryDb } from '../kernel/db.ts';
+import { projectOf } from './project-of.ts';
 
-const USAGE = 'usage: node src/quota.ts --db <path> [--window <name>] [--since <date>] [--json]';
+const USAGE = 'usage: node src/quota.ts --db <path> [--window <name>] [--since <date>] [--project <name>] [--json]';
 
 export interface QuotaRow {
   role: string;
@@ -54,7 +55,7 @@ function bucketKey(role: string, item: string | null): string {
   return JSON.stringify([role, item]);
 }
 
-export function quotaReport(db: FactoryDb, opts: { window?: string; since?: number } = {}): QuotaReport {
+export function quotaReport(db: FactoryDb, opts: { window?: string; since?: number; project?: string } = {}): QuotaReport {
   if (!hasTable(db, 'events')) return { windows: [], pauses: 0, skipped: 0 };
   const since = opts.since ?? Number.MIN_SAFE_INTEGER;
 
@@ -76,6 +77,10 @@ export function quotaReport(db: FactoryDb, opts: { window?: string; since?: numb
   let skipped = 0;
   const byWindow = new Map<string, Reading[]>();
   for (const ev of events) {
+    if (opts.project !== undefined) {
+      const owner = ev.job_id === null ? undefined : jobItems.get(Number(ev.job_id));
+      if ((owner === undefined ? 'factory' : projectOf(owner)) !== opts.project) continue;
+    }
     let data: unknown;
     try {
       data = JSON.parse(String(ev.data));
@@ -155,11 +160,12 @@ export function quotaReport(db: FactoryDb, opts: { window?: string; since?: numb
   return { windows, pauses, skipped };
 }
 
-export function renderText(r: QuotaReport): string {
+export function renderText(r: QuotaReport, project?: string): string {
   if (r.windows.length === 0) {
     return `No rate_limit readings (pauses: ${r.pauses}, skipped: ${r.skipped})\n`;
   }
   const lines: string[] = ['# Quota burn'];
+  if (project !== undefined) lines.push(`Project: ${project}`);
   for (const w of r.windows) {
     const pct = (x: number): string => `${Math.round(x * 100)}%`;
     lines.push(
@@ -178,22 +184,24 @@ export function renderText(r: QuotaReport): string {
   return `${lines.join('\n')}\n`;
 }
 
-export function parseArgs(args: string[]): { db: string; window?: string; since?: number; json: boolean } {
+export function parseArgs(args: string[]): { db: string; window?: string; since?: number; json: boolean; project?: string } {
   let db: string | undefined;
   let window: string | undefined;
   let since: number | undefined;
   let json = false;
+  let project: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === '--json') {
       json = true;
       continue;
     }
-    if (flag !== '--db' && flag !== '--since' && flag !== '--window') throw new Error(`unknown argument: ${flag}`);
+    if (flag !== '--db' && flag !== '--since' && flag !== '--window' && flag !== '--project') throw new Error(`unknown argument: ${flag}`);
     const value = args[++i];
     if (value === undefined || value === '' || value.startsWith('--')) throw new Error(`${flag} needs a value`);
     if (flag === '--db') db = value;
     else if (flag === '--window') window = value;
+    else if (flag === '--project') project = value;
     else {
       const ms = Date.parse(value);
       if (Number.isNaN(ms)) throw new Error(`invalid --since date: ${value}`);
@@ -201,18 +209,18 @@ export function parseArgs(args: string[]): { db: string; window?: string; since?
     }
   }
   if (db === undefined) throw new Error('--db is required');
-  return { db, window, since, json };
+  return { db, window, since, json, project };
 }
 
-function main(args: string[]): number {
+export function main(args: string[]): number {
   let out: string;
   try {
-    const { db: file, window, since, json } = parseArgs(args);
+    const { db: file, window, since, json, project } = parseArgs(args);
     if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`database not found: ${file}`);
     const db = new FactoryDb(file, { readOnly: true });
     try {
-      const report = quotaReport(db, { window, since });
-      out = json ? `${JSON.stringify(report)}\n` : renderText(report);
+      const report = quotaReport(db, { window, since, project });
+      out = json ? `${JSON.stringify(project === undefined ? report : { ...report, project })}\n` : renderText(report, project);
     } finally {
       db.close();
     }
